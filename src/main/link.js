@@ -89,7 +89,13 @@ class Link {
     if (!this.keys) throw new Error('not paired');
     const msg = Object.assign({ v: 1, id: L.newId(), t: Math.floor(this.now() / 1000), k: kind }, fields || {});
     const body = L.seal(this.keys, L.DIR_TO_PHONE, msg);
-    const r = await this.d.fetch(`${RELAY}/${this.keys.topicToPhone}`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body });
+    const post = () => this.d.fetch(`${RELAY}/${this.keys.topicToPhone}`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body });
+    let r = await post();
+    if (r.status === 429) {   // the free relay says "too many, slow down" (many quick taps): wait once, send the same message again
+      this.d.log.warn(`link: relay busy (429) — sending ${kind} again in 3 s`);
+      await (this.d.wait || ((ms) => new Promise((res) => setTimeout(res, ms))))(3000);
+      r = await post();
+    }
     if (!r.ok) throw new Error(`relay HTTP ${r.status}`);
     this.d.log.info(`link: sent ${kind}`);
   }

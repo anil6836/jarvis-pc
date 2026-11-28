@@ -1,7 +1,8 @@
 # Jarvis PC - Windows helper. Started once by Jarvis PC, then reads one JSON command per line on stdin
 # and writes one JSON answer per line on stdout:  in {"id":1,"cmd":"volume_get","args":{}}  out {"id":1,"ok":true,"data":{...}}
-# It never types text, never reads passwords, never touches files. Only: sound, media keys, brightness,
-# battery, the Start-menu app list, starting / closing apps, which window is in front, and sleep.
+# It never types text, never reads passwords, never touches files. Only: sound, media keys and Windows' own
+# "now playing" sessions (pause / play / next), brightness, battery, the Start-menu app list, starting / closing
+# apps, which window is in front, and sleep.
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -82,6 +83,58 @@ namespace JarvisPc {
 }
 '@
 
+# ---- Windows' own "now playing" sessions (YouTube in Chrome / Edge, Spotify, VLC ...) ----
+# A real pause / play for the right app, instead of a media key that only toggles (and may reach the wrong app).
+# Jarvis PC's own voice is never one of them (left out by name; Electron's media-key handling is also off).
+$script:smtc = $null
+$script:asTask = $null
+function Await($op, $type) {
+  $t = $script:asTask.MakeGenericMethod($type).Invoke($null, @($op))
+  if (-not $t.Wait(5000)) { throw "media timeout" }
+  return $t.Result
+}
+function Get-Smtc {
+  if ($script:smtc) { return $script:smtc }
+  try {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,Windows.Media.Control,ContentType=WindowsRuntime]
+    $script:asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+    $script:smtc = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+  } catch { $script:smtc = $null; throw "smtc_unavailable" }
+  if (-not $script:smtc) { throw "smtc_unavailable" }
+  return $script:smtc
+}
+function Status($s) { return [string]$s.GetPlaybackInfo().PlaybackStatus }
+function Media($act) {
+  $m = Get-Smtc
+  $all = @($m.GetSessions() | Where-Object { [string]$_.SourceAppUserModelId -notmatch 'jarvis|electron' })
+  if (-not $all.Count) { return @{ act = $act; none = $true } }
+  $playing = @($all | Where-Object { (Status $_) -eq 'Playing' })
+  $cur = $m.GetCurrentSession()
+  if ($cur -and ([string]$cur.SourceAppUserModelId -match 'jarvis|electron')) { $cur = $null }
+  if ($act -eq 'toggle') { if ($playing.Count) { $act = 'pause' } else { $act = 'play' } }
+  $done = @()
+  if ($act -eq 'pause') {
+    if (-not $playing.Count) { return @{ act = $act; nothing = $true } }
+    foreach ($s in $playing) { if (Await ($s.TryPauseAsync()) ([bool])) { $done += [string]$s.SourceAppUserModelId } }
+  } elseif ($act -eq 'play') {
+    if ($playing.Count) { return @{ act = $act; already = $true; app = [string]$playing[0].SourceAppUserModelId } }
+    $t = $null
+    if ($cur -and (Status $cur) -eq 'Paused') { $t = $cur }
+    if (-not $t) { $t = @($all | Where-Object { (Status $_) -eq 'Paused' }) | Select-Object -First 1 }
+    if (-not $t) { return @{ act = $act; nothing = $true } }
+    if (Await ($t.TryPlayAsync()) ([bool])) { $done += [string]$t.SourceAppUserModelId }
+  } elseif ($act -eq 'next' -or $act -eq 'previous') {
+    $t = $null
+    if ($playing.Count) { $t = $playing[0] } elseif ($cur) { $t = $cur } else { $t = $all[0] }
+    if ($act -eq 'next') { $ok = Await ($t.TrySkipNextAsync()) ([bool]) } else { $ok = Await ($t.TrySkipPreviousAsync()) ([bool]) }
+    if ($ok) { $done += [string]$t.SourceAppUserModelId }
+  } else { throw "unknown media act" }
+  Start-Sleep -Milliseconds 400
+  $now = @($all | Where-Object { (Status $_) -eq 'Playing' }).Count
+  return @{ act = $act; done = @($done); playingNow = $now }
+}
+
 function Answer($id, $ok, $data, $err) {
   $o = [ordered]@{ id = $id; ok = $ok }
   if ($ok) { $o.data = $data } else { $o.error = "$err" }
@@ -106,16 +159,21 @@ function Run($cmd, $a) {
       [JarvisPc.Keys]::Tap([byte]$vk); return @{ sent = [string]$a.key }
     }
     'brightness_get' {
-      $b = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness | Select-Object -First 1
+      $b = $null
+      try { $b = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness | Select-Object -First 1 } catch { }
       if (-not $b) { throw "no built-in screen brightness" }
       return @{ level = [int]$b.CurrentBrightness }
     }
     'brightness_set' {
       $l = [math]::Max(0, [math]::Min(100, [int]$a.level))
-      $m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods | Select-Object -First 1
+      $m = $null
+      try { $m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods | Select-Object -First 1 } catch { }
       if (-not $m) { throw "no built-in screen brightness" }
       Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{ Timeout = [uint32]1; Brightness = [byte]$l } | Out-Null
-      return @{ level = $l }
+      Start-Sleep -Milliseconds 350
+      $now = -1
+      try { $now = [int](Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness | Select-Object -First 1).CurrentBrightness } catch { }
+      return @{ level = $l; now = $now }
     }
     'battery' {
       $b = Get-CimInstance -ClassName Win32_Battery | Select-Object -First 1
@@ -142,6 +200,7 @@ function Run($cmd, $a) {
       $done = $p.CloseMainWindow()
       return @{ asked = $done }
     }
+    'media' { return Media ([string]$a.act) }
     'front' { $f = [JarvisPc.Front]::Info(); return @{ name = $f[0]; title = $f[1]; pid = [int]$f[2] } }
     'screen_off' { return @{ off = [JarvisPc.Screen]::Off() } }
     default { throw "unknown command" }

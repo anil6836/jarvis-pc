@@ -10,7 +10,7 @@ class AiError extends Error {
 }
 
 const TIMEOUT = { brain: 60e3, ears: 40e3, voice: 45e3, list: 20e3 };
-const MAX_TOOL_ROUNDS = 4;
+const MAX_TOOL_ROUNDS = 3;
 const HISTORY_TURNS = 12;
 
 // ---------- HTTP helpers ----------
@@ -70,8 +70,14 @@ function systemPrompt(now, city) {
     'అతన్ని "Anil" అని పిలువు, "సార్" అనకు. "ఒక్క నిమిషం", "చూస్తాను" లాంటి filler మాటలు వద్దు — నేరుగా జవాబు.',
     'Markdown, *, #, బుల్లెట్లు, emoji వాడకు — నీ జవాబు గొంతుతో చదవబడుతుంది.',
     'తెలియని విషయం ఊహించి చెప్పకు; తెలియదని నిజాయితీగా చెప్పు. సమయం, తేదీ, వారం, వాతావరణం కోసం tools వాడు.',
-    'నువ్వు ఈ ల్యాప్‌టాప్‌ని tools తో నడపగలవు: apps తెరవడం / మూయడం, websites, Google వెతుకు, YouTube లో పెట్టడం, files వెతికి తెరవడం, శబ్దం, స్క్రీన్ వెలుగు, పాట బటన్లు, బ్యాటరీ, లాక్, స్క్రీన్‌లో ఏముందో చూడటం. App / file పేర్లు tools కి ఇంగ్లీష్ అక్షరాల్లో ఇవ్వు. చేసిన తర్వాత tool చెప్పిన మాటను చిన్నగా చెప్పు.',
-    'Sleep / shutdown / restart: ముందు power tool ని confirmed లేకుండా పిలువు, అది ఇచ్చిన ప్రశ్ననే Anil ని అడుగు. అతను తర్వాతి మాటలో "అవును" అంటేనే confirmed=true తో మళ్ళీ పిలువు.',
+    'ల్యాప్‌టాప్‌లో ఏ పని అడిగినా (పాట, శబ్దం, స్క్రీన్ వెలుగు, apps, websites, Google, YouTube, files, బ్యాటరీ, లాక్, sleep / shutdown / restart, స్క్రీన్‌లో ఏముంది) తప్పకుండా laptop tool పిలువు — ఒక్కో పనికి ఒకసారి. పని జరిగిందో లేదో Jarvis PC నే Anil కి చెబుతుంది.',
+    'laptop tool పిలవకుండా "చేశాను", "పెట్టాను", "తెరిచాను", "ఆపాను", "ప్లే అవుతోంది" అని ఎప్పుడూ అనకు — అది అబద్ధం. పాత మాటల్లో అలా ఉన్నా ఇప్పుడు మళ్ళీ tool పిలువు.',
+    'వాక్యంలో వద్దు / -ొద్దు / ఆపకు / చేయకు / don\'t / not ఉంటే ఆ పని చేయకు.',
+    '"20 శాతం పెంచు / తగ్గించు" = step +20 / -20. "20 కి", "20 శాతానికి", "to 20" = to 20. "ఫుల్" = to 100. నంబర్ లేకపోతే శబ్దం step ±10, వెలుగు step ±20.',
+    '"పాట ఆపు" = media pause, "పాట ప్లే చేయి / మళ్ళీ పెట్టు" = media play; ఒక పాట పేరు చెబితే = youtube.',
+    'Sleep / shutdown / restart: laptop tool పిలువు చాలు; Jarvis PC నే Anil ని అడిగి, అతను "అవును" అంటేనే చేస్తుంది.',
+    'App / file పేర్లు tool కి ఇంగ్లీష్ అక్షరాల్లో ఇవ్వు (నోట్‌ప్యాడ్ → Notepad).',
+    'మాటలు అర్థం కాకపోతే (వేరే భాష అక్షరాలు, అర్థం లేని మాటలు) ఊహించి ఏ పనీ చేయకు; "సరిగ్గా వినపడలేదు Anil, మళ్ళీ చెప్పండి" అను.',
     'ఎప్పుడూ: పాస్‌వర్డ్ / OTP / PIN టైప్ చేయవు, బ్యాంక్ / payment apps లేదా sites తెరవవు, files తీసేయవు, ఎవరికీ ఏదీ పంపవు / పోస్ట్ చేయవు.',
     'పాస్‌వర్డ్, OTP, PIN, బ్యాంక్ వివరాలు ఎప్పుడూ అడగకు, చెప్పకు.',
     `ఇప్పుడు భారత సమయం: ${now.weekday}, ${now.date}, ${now.time}.`,
@@ -81,6 +87,10 @@ function systemPrompt(now, city) {
 
 // ---------- brain ----------
 // history: [{role:'user'|'assistant', text}]  (old turns, without the new question)
+// Returns { text, tools: [names], calls: [{name, args, result}] }.
+// After a laptop job the brain gets NO second turn: Jarvis PC says the job's own result (no "done" without doing).
+// Only time / weather go back to the brain once, so it can answer in its own words.
+// ctx.practice (🧪 model test): tools are only recorded, never run, and there is never a second turn.
 async function think(ctx, history, question) {
   const { provider, model } = ctx.settings.brain;
   if (!provider) throw new AiError('setup', 'no brain provider chosen');
@@ -89,15 +99,21 @@ async function think(ctx, history, question) {
   if (!key) throw new AiError('nokey', `no ${provider} key`);
   const sys = systemPrompt(tools.nowText(ctx.now ? ctx.now() : new Date()), ctx.settings.city);
   const past = history.slice(-HISTORY_TURNS * 2);
-  const toolCtx = { fetch: ctx.fetch, city: ctx.settings.city, now: ctx.now, pc: ctx.pc };
-  const used = [];
-  const runTool = async (name, args) => { used.push(name); ctx.log && ctx.log.info('tool', name); return tools.run(name, args, toolCtx); };
+  const toolCtx = { fetch: ctx.fetch, city: ctx.settings.city, now: ctx.now, pc: ctx.pc, practice: !!ctx.practice };
+  const calls = [];
+  const runTool = async (name, args) => {
+    ctx.log && ctx.log.info('tool', name === 'laptop' ? `laptop ${args && args.job}` : name);
+    const result = await tools.run(name, args, toolCtx);
+    calls.push({ name, args: args || {}, result });
+    return result;
+  };
+  const done = () => !!ctx.practice || calls.some((c) => c.name === 'laptop');
   let text;
-  if (provider === 'openai' || provider === 'venice') text = await thinkOpenAI(ctx, provider, model, key, sys, past, question, runTool);
-  else if (provider === 'gemini') text = await thinkGemini(ctx, model, key, sys, past, question, runTool);
-  else if (provider === 'anthropic') text = await thinkAnthropic(ctx, model, key, sys, past, question, runTool);
+  if (provider === 'openai' || provider === 'venice') text = await thinkOpenAI(ctx, provider, model, key, sys, past, question, runTool, done);
+  else if (provider === 'gemini') text = await thinkGemini(ctx, model, key, sys, past, question, runTool, done);
+  else if (provider === 'anthropic') text = await thinkAnthropic(ctx, model, key, sys, past, question, runTool, done);
   else throw new AiError('setup', `brain provider ${provider} is not supported`);
-  return { text: clean(text), tools: used };
+  return { text: clean(text), tools: calls.map((c) => c.name), calls };
 }
 
 function clean(t) {
@@ -106,7 +122,7 @@ function clean(t) {
 
 const OPENAI_URL = { openai: 'https://api.openai.com/v1', venice: 'https://api.venice.ai/api/v1' };
 
-async function thinkOpenAI(ctx, provider, model, key, sys, past, q, runTool) {
+async function thinkOpenAI(ctx, provider, model, key, sys, past, q, runTool, done) {
   const messages = [{ role: 'system', content: sys }];
   for (const h of past) messages.push({ role: h.role, content: h.text });
   messages.push({ role: 'user', content: q });
@@ -130,7 +146,7 @@ async function thinkOpenAI(ctx, provider, model, key, sys, past, q, runTool) {
     }
     const m = j.choices && j.choices[0] && j.choices[0].message;
     if (!m) throw new AiError('empty', `${provider}: empty answer`);
-    const calls = m.tool_calls || [];
+    const calls = (m.tool_calls || []).slice(0, 4);
     if (!calls.length || round === MAX_TOOL_ROUNDS) return m.content || '';
     messages.push({ role: 'assistant', content: m.content || null, tool_calls: calls });
     for (const c of calls) {
@@ -139,6 +155,7 @@ async function thinkOpenAI(ctx, provider, model, key, sys, past, q, runTool) {
       const out = await runTool(c.function && c.function.name, args);
       messages.push({ role: 'tool', tool_call_id: c.id, content: JSON.stringify(out) });
     }
+    if (done()) return '';
   }
   return '';
 }
@@ -146,7 +163,7 @@ async function thinkOpenAI(ctx, provider, model, key, sys, past, q, runTool) {
 // Gemini has refused empty OBJECT parameters before: tools without inputs are sent without "parameters".
 const geminiDecls = (decls) => decls.map((d) => (Object.keys((d.parameters && d.parameters.properties) || {}).length ? d : { name: d.name, description: d.description }));
 
-async function thinkGemini(ctx, model, key, sys, past, q, runTool) {
+async function thinkGemini(ctx, model, key, sys, past, q, runTool, done) {
   const contents = [];
   for (const h of past) contents.push({ role: h.role === 'assistant' ? 'model' : 'user', parts: [{ text: h.text }] });
   contents.push({ role: 'user', parts: [{ text: q }] });
@@ -164,16 +181,17 @@ async function thinkGemini(ctx, model, key, sys, past, q, runTool) {
     }
     contents.push({ role: 'model', parts }); // keep the model's parts exactly (thought signatures)
     const replies = [];
-    for (const p of fcs) {
+    for (const p of fcs.slice(0, 4)) {
       const out = await runTool(p.functionCall.name, p.functionCall.args || {});
       replies.push({ functionResponse: { name: p.functionCall.name, response: { result: out } } });
     }
+    if (done()) return '';
     contents.push({ role: 'user', parts: replies });
   }
   return '';
 }
 
-async function thinkAnthropic(ctx, model, key, sys, past, q, runTool) {
+async function thinkAnthropic(ctx, model, key, sys, past, q, runTool, done) {
   const messages = [];
   for (const h of past) messages.push({ role: h.role, content: h.text });
   messages.push({ role: 'user', content: q });
@@ -189,7 +207,8 @@ async function thinkAnthropic(ctx, model, key, sys, past, q, runTool) {
     if (!uses.length || round === MAX_TOOL_ROUNDS) return text;
     messages.push({ role: 'assistant', content });
     const results = [];
-    for (const u of uses) results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify(await runTool(u.name, u.input || {})) });
+    for (const u of uses.slice(0, 4)) results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify(await runTool(u.name, u.input || {})) });
+    if (done()) return '';
     messages.push({ role: 'user', content: results });
   }
   return '';
@@ -229,24 +248,44 @@ async function see(ctx, question, jpeg) {
 // ---------- ears ----------
 const SARVAM_STT = ['saaras:v4', 'saaras:v3', 'saarika:v2.5'];
 
-async function hear(ctx, wav) {
+// A Telugu hint for the ears: a WORD LIST (not ready-made commands) of what Anil says most, in Telugu letters.
+// Without it some models wrote his Telugu in Urdu letters ("پاٹنر آپسے" for "పాటని ఆపేయ్") or in English letters.
+// A list, so that if a model ever "echoes" the hint on near-silence it is not a command — and that echo is dropped.
+const EARS_HINT = 'జార్విస్, ల్యాప్‌టాప్, పాట, పాటని, యూట్యూబ్, వాల్యూమ్, శబ్దం, మ్యూట్, స్క్రీన్, వెలుగు, నోట్‌ప్యాడ్, క్రోమ్, బ్యాటరీ, ' +
+  'తెరువు, మూసేయ్, ఆపు, ఆపేయ్, ప్లే, పెంచు, తగ్గించు, పెట్టు, చేయి, శాతం, శాతానికి, ఫుల్, లాక్, తర్వాతి, ముందు, ఏముంది';
+const EARS_STRONG = 'ఇది తెలుగు మాట; తెలుగు అక్షరాల్లో మాత్రమే, ఉర్దూ అక్షరాలు వద్దు. ' + EARS_HINT;
+const HINT_WORDS = new Set(EARS_HINT.replace(/[\u200c\u200d]/g, '').split(/[,\s]+/).filter(Boolean));
+// true when the "heard" text is just our own hint coming back (no real speech).
+function hintEcho(text) {
+  const w = String(text || '').replace(/[\u200c\u200d]/g, '').replace(/[.,!?।]/g, ' ').split(/\s+/).filter(Boolean);
+  if (w.length < 5) return false;
+  return w.filter((x) => HINT_WORDS.has(x)).length / w.length >= 0.8;
+}
+
+// strong: the second try after an answer in the wrong letters (only when his 🔁 switch is on).
+async function hear(ctx, wav, strong) {
   const { provider, model } = ctx.settings.ears;
   if (!provider) throw new AiError('setup', 'no ears provider chosen');
   if (!model) throw new AiError('setup', 'no ears model chosen');
   const key = await ctx.key(provider);
   if (!key) throw new AiError('nokey', `no ${provider} key`);
   if (provider === 'openai') {
-    const mp = multipart({ model, language: 'te', response_format: 'json' }, { field: 'file', name: 'jarvis.wav', type: 'audio/wav', data: wav });
+    const fields = { model, language: 'te', response_format: 'json' };
+    if (!/diarize/.test(model)) fields.prompt = strong ? EARS_STRONG : EARS_HINT;
+    const mp = multipart(fields, { field: 'file', name: 'jarvis.wav', type: 'audio/wav', data: wav });
     const j = await call(ctx.fetch, 'https://api.openai.com/v1/audio/transcriptions',
       { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': mp.type }, body: mp.body }, TIMEOUT.ears, 'openai');
-    return String(j.text || '').trim();
+    const text = String(j.text || '').trim();
+    if (hintEcho(text)) { ctx.log && ctx.log.warn('ears: the answer was only our own word hint (no real speech) — dropped'); return ''; }
+    return text;
   }
   if (provider === 'gemini') {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel(model))}:generateContent`;
     const body = {
       contents: [{ role: 'user', parts: [
         { inlineData: { mimeType: 'audio/wav', data: Buffer.from(wav).toString('base64') } },
-        { text: 'Write down exactly what is said in this audio, in the language spoken (Telugu in Telugu script; English words may stay in English). Output only the words, nothing else. If nothing is said, output nothing.' },
+        { text: 'Write down exactly what is said in this audio. It is usually Telugu: write Telugu in Telugu script (never Urdu / Arabic or Latin letters); English words may stay in English. Output only the words, nothing else. If nothing is said, output nothing.' +
+          (strong ? ' The last try came back in the wrong letters: this time write the Telugu words in Telugu script only.' : '') },
       ] }],
     };
     const j = await call(ctx.fetch, url, { method: 'POST', headers: jsonHeaders({ 'x-goog-api-key': key }), body: JSON.stringify(body) }, TIMEOUT.ears, 'gemini');
@@ -408,6 +447,6 @@ function teError(e, what) {
 }
 
 module.exports = {
-  TIMEOUT, AiError, think, see, hear, speak, listModels, voicesFor, teError, speakable, pieces, pcmToWav, multipart, systemPrompt,
+  TIMEOUT, AiError, think, see, hear, speak, listModels, voicesFor, teError, speakable, pieces, pcmToWav, multipart, systemPrompt, EARS_HINT, hintEcho,
   OPENAI_VOICES, GEMINI_VOICES, SARVAM_TTS, SARVAM_STT, SARVAM_VOICES,
 };

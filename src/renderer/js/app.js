@@ -65,13 +65,16 @@
   function el(tag, text) { const e = document.createElement(tag); if (text != null) e.textContent = text; return e; }
 
   // ---------- chat ----------
-  function addMsg(role, text, via, at) {
+  // f: { quick, fake, odd } — ⚡ = done by the quick words (no AI); a caught "done without doing" shows in amber.
+  function addMsg(role, text, via, at, f) {
+    f = f || {};
     const box = $('chat');
-    const m = document.createElement('div'); m.className = 'msg ' + role;
+    const m = document.createElement('div'); m.className = 'msg ' + role + (f.fake || f.odd ? ' warn' : '');
     m.append(document.createTextNode(text));
     const meta = document.createElement('div'); meta.className = 'meta';
     const time = new Date(at || Date.now()).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
     meta.append(el('span', (via === 'voice' ? '🎙️ ' : via === 'typed' ? '⌨️ ' : via === 'phone' ? '📱 ' : '') + time));
+    if (role === 'assistant' && f.quick) { const q = el('span', '⚡ క్విక్'); q.className = 'quick'; q.title = 'క్విక్ మాట — AI లేకుండా చేశాను'; meta.append(q); }
     if (role === 'assistant') {
       const r = el('button', '🔁 మళ్ళీ వినిపించు'); r.onclick = () => { stopVoice(); say(text); }; meta.append(r);
     }
@@ -131,7 +134,7 @@
 
   async function reloadChat() {
     $('chat').textContent = '';
-    for (const c of await J.history()) addMsg(c.role, c.text, c.via, c.at);
+    for (const c of await J.history()) addMsg(c.role, c.text, c.via, c.at, c);
   }
 
   // ---------- talking ----------
@@ -163,6 +166,12 @@
       if (my !== turn) return;
       if (!h.ok) { addMsg('error', h.error); setStatus('error', h.error); return; }
       if (!h.text) { setStatus('idle', 'మాటలు అర్థం కాలేదు. మళ్ళీ చెప్పండి.'); return; }
+      if (h.odd) {   // Telugu came back in Urdu / Arabic letters: shown, never acted on, never sent to the brain
+        addMsg('note', `👂 నేను విన్నది: «${h.text}» — తెలుగు అక్షరాల్లో రాలేదు, అందుకే ఏ పనీ చేయలేదు. 🔁 మళ్ళీ చెప్పండి.` +
+          (h.again ? ' (రెండోసారి అడిగినా అలాగే వచ్చింది.)' : ' (Settings → 👂 వినడం లో "🔁 మళ్ళీ పంపు" ఆన్ చేస్తే, ఇలాంటప్పుడు అదే మాటను ఒకసారి మళ్ళీ పంపుతుంది.)'));
+        if (S.voice.provider) await say('సారీ Anil, సరిగ్గా వినపడలేదు. మళ్ళీ చెప్పండి.'); else setStatus('idle', '🔁 మళ్ళీ చెప్పండి');
+        return;
+      }
       await answer(h.text, 'voice', my);
     } finally { if (my === turn) busy = false; }
   }
@@ -175,9 +184,10 @@
   async function answer(text, via, my) {
     addMsg('user', text, via); setStatus('think');
     const a = await J.ask(text, via);
-    if (my !== turn) { if (a.ok) addMsg('assistant', a.text); return; }   // he already moved on: show, don't speak
+    if (my !== turn) { if (a.ok) addMsg('assistant', a.text, null, null, a); return; }   // he already moved on: show, don't speak
     if (!a.ok) { addMsg('error', a.error); setStatus('error', a.error); return; }
-    addMsg('assistant', a.text);
+    addMsg('assistant', a.text, null, null, a);
+    if (a.fake) addMsg('note', '💡 ఈ మోడల్ పని చేయకుండా "చేశాను" అనబోయింది — అందుకే పంపలేదు. రోజూ పనులు ⚡ క్విక్ మాటల్లో చెబితే (ఉదా: "పాట ఆపు", "వాల్యూమ్ 30 కి పెట్టు") AI లేకుండానే జరుగుతాయి. Settings → 🧠 మెదడు → 🧪 పరీక్షలో ఈ మోడల్ ఎంత బాగా పనులు ఎంచుకుంటుందో చూడవచ్చు.');
     if (via === 'voice' || S.speakTyped) await say(a.text); else setStatus('idle');
   }
 
@@ -256,7 +266,8 @@
     else if (type === 'files') showFiles(data);
     else if (type === 'power') powerBar(data);
     else if (type === 'note') addMsg('note', data);
-    else if (type === 'chat-add') addMsg(data.role, data.text, data.via, data.at);
+    else if (type === 'chat-add') addMsg(data.role, data.text, data.via, data.at, data);
+    else if (type === 'modeltest') { if (window.SettingsSheet && window.SettingsSheet.onTest) window.SettingsSheet.onTest(data); }
     else if (type === 'phone-say') { addMsg('note', '📱 ఫోన్ నుంచి: ' + data.text); if (S.voice.provider && !busy) { stopVoice(); say(data.text); } }
     else if (type === 'link' || type === 'link-paired' || type === 'link-bye') {
       if (data && data.status) linkSt = data; else J.link.status().then((s) => { linkSt = s; chips(); });

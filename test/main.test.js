@@ -169,6 +169,21 @@ test('ears: OpenAI multipart with Telugu, Sarvam v3 mode, Gemini audio', async (
   assert.strictEqual(await ai.hear(ctxFor({ ears: { provider: 'gemini', model: 'gemini-x' } }, { gemini: 'AIza12345678' }, f), wav), 'టైం ఎంత');
 });
 
+test('ears v1.0.3: a Telugu word hint goes with his OpenAI model; the hint coming back alone is dropped', async () => {
+  const wav = Sound.wav([new Float32Array(1600)], 16000);
+  const seen = [];
+  let answer = 'పాట ఆపు';
+  const f = fakeFetch([[/audio\/transcriptions/, () => ({ body: { text: answer } })]], seen);
+  const ctx = ctxFor({ ears: { provider: 'openai', model: 'gpt-4o-mini-transcribe' } }, { openai: 'k-12345678' }, f);
+  assert.strictEqual(await ai.hear(ctx, wav), 'పాట ఆపు');
+  const body = Buffer.from(seen[0].opts.body).toString('utf8');
+  assert.ok(body.includes('name="prompt"') && body.includes('నోట్‌ప్యాడ్') && body.includes('name="model"\r\n\r\ngpt-4o-mini-transcribe'), 'his model exactly, with the hint');
+  await ai.hear(ctx, wav, true);
+  assert.ok(Buffer.from(seen[1].opts.body).toString('utf8').includes('ఉర్దూ అక్షరాలు వద్దు'), 'the second try asks for Telugu letters only');
+  answer = ai.EARS_HINT;
+  assert.strictEqual(await ai.hear(ctx, wav), '', 'our own hint echoed back = nothing heard (never a command)');
+});
+
 test('voice: pieces, Gemini PCM wrapped as WAV, none = silent', async () => {
   const long = 'ఒకటి. '.repeat(300);
   const ps = ai.pieces(long, 450); assert.ok(ps.length > 1 && ps.every((p) => p.length <= 450));
@@ -234,6 +249,26 @@ test('link: QR → phone hello → paired, ping → pong, replay dropped, bye fo
   assert.strictEqual(link.status().status, 'none'); assert.strictEqual(await st.getSecret(path.join(d, 'lk.json'), 'k'), '');
   const again = await new Link({ fetch: async () => ({ ok: false }), secret: { get: () => st.getSecret(path.join(d, 'lk.json'), 'k'), set: async () => {} }, state: { read: () => ({ status: 'paired', phoneName: 'x' }), write() {} }, log: { info() {}, warn() {} }, emit() {}, version: '1' }).init();
   assert.strictEqual(again.status().status, 'none', 'no key on disk → not paired');
+});
+
+test('link: relay says 429 (too many quick taps) → waits once and sends the same message again', async () => {
+  const d = tmp(); const st = new Store(d, fakeCrypt);
+  const posts = []; const waits = []; let busy = 1;
+  let stateObj = {};
+  const link = new Link({
+    fetch: async (url, opts) => { if (opts && opts.method === 'POST') { posts.push(opts.body); if (busy > 0) { busy--; return { ok: false, status: 429 }; } return mkRes({ body: { id: 'x' } }); } return { ok: false, status: 503 }; },
+    secret: { get: () => st.getSecret(path.join(d, 'lk.json'), 'k'), set: (v) => st.setSecret(path.join(d, 'lk.json'), 'k', v) },
+    state: { read: () => stateObj, write: (o) => { stateObj = o; } },
+    log: { info() {}, warn() {} }, emit() {}, version: '1.0.3', now: () => 1764300000000, wait: async (ms) => { waits.push(ms); },
+  });
+  await link.init();
+  const qr = await link.newPairing(); link.stop();
+  const pk = L.derive(L.parseQr(qr).K);
+  await link.handle({ event: 'message', id: 'h', time: 1764300000, message: L.seal(pk, L.DIR_TO_PC, { v: 1, id: L.newId(), t: 1764300000, k: 'hello', name: 'S25', app: '1.0.276' }) });
+  assert.strictEqual(link.status().status, 'paired');
+  assert.deepStrictEqual(waits, [3000]); assert.strictEqual(posts.length, 2); assert.strictEqual(posts[0], posts[1], 'the very same locked message');
+  busy = 2;
+  assert.strictEqual(await link.sendSafe('pong', {}), false, 'busy twice: given up honestly (logged), never a loop');
 });
 
 test('voice: talking over stops fetching more pieces; a stalled answer times out', async () => {

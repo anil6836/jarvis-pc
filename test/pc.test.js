@@ -34,14 +34,24 @@ function fakeHelper(state) {
       switch (cmd) {
         case 'apps': return { apps: APPS };
         case 'launch': return { started: true };
-        case 'windows': return { windows: [{ name: 'chrome', pid: 11, title: 'YouTube - Google Chrome' }, { name: 'chrome', pid: 12, title: 'Gmail' }, { name: 'Jarvis PC', pid: 99, title: 'Jarvis PC' }, { name: 'notepad', pid: 20, title: 'notes.txt - Notepad' }, { name: 'calc', pid: 21, title: 'Calculator' }, { name: 'code', pid: 22, title: 'main.js' }].concat(state.extraWindows || []) };
+        case 'windows': return { windows: [{ name: 'chrome', pid: 11, title: 'YouTube - Google Chrome' }, { name: 'chrome', pid: 12, title: 'Gmail' }, { name: 'Jarvis PC', pid: 99, title: 'Jarvis PC' }, { name: 'notepad', pid: 20, title: 'notes.txt - Notepad' }, { name: 'notepad++', pid: 23, title: 'todo.txt - Notepad++' }, { name: 'CalculatorApp', pid: 21, title: 'Calculator' }, { name: 'code', pid: 22, title: 'main.js' }].concat(state.extraWindows || []) };
         case 'close': return { asked: true };
         case 'volume_get': return { level: state.vol, muted: state.muted };
         case 'volume_set': state.vol = args.level; state.muted = false; return { level: state.vol, muted: false };
         case 'mute': state.muted = args.on; return { muted: state.muted };
         case 'brightness_get': if (state.noBright) throw new Error('no built-in screen brightness'); return { level: state.bright };
-        case 'brightness_set': state.bright = args.level; return { level: args.level };
-        case 'key': return { sent: args.key };
+        case 'brightness_set': if (!state.stuckBright) state.bright = args.level; return { level: args.level, now: state.bright };
+        case 'key': state.keys = (state.keys || []).concat(args.key); return { sent: args.key };
+        case 'media': {   // pretend Windows "now playing" sessions
+          if (state.noSmtc) throw new Error('smtc_unavailable');
+          const ss = state.sessions || [];
+          if (!ss.length) return { act: args.act, none: true };
+          let act = args.act; const playing = ss.filter((x) => x.status === 'Playing');
+          if (act === 'toggle') act = playing.length ? 'pause' : 'play';
+          if (act === 'pause') { if (!playing.length) return { act, nothing: true }; playing.forEach((x) => { x.status = 'Paused'; }); return { act, done: playing.map((x) => x.app), playingNow: 0 }; }
+          if (act === 'play') { if (playing.length) return { act, already: true, app: playing[0].app }; const q = ss.find((x) => x.status === 'Paused'); if (!q) return { act, nothing: true }; q.status = 'Playing'; return { act, done: [q.app], playingNow: 1 }; }
+          return { act, done: [ss[0].app], playingNow: playing.length };
+        }
         case 'battery': return { present: true, percent: 64, charging: true };
         case 'front': return state.front;
         default: throw new Error('unknown command');
@@ -94,6 +104,16 @@ test('close app: graceful close of matching windows, never Jarvis PC itself', as
   assert.strictEqual((await pc.closeApp('Jarvis PC')).code, 'not_found');
   assert.strictEqual((await pc.closeApp('excel')).code, 'not_found');
   assert.strictEqual((await pc.closeApp('c')).code, 'not_found', 'one letter never closes "c…" apps');
+  helper.calls.length = 0;
+  assert.ok((await pc.closeApp('Notepad')).ok);
+  assert.deepStrictEqual(helper.calls.filter((c) => c[0] === 'close').map((c) => c[1].pid), [20], 'Notepad closes notepad.exe only — never Notepad++');
+  helper.calls.length = 0;
+  assert.ok((await pc.closeApp('calculator')).ok);
+  assert.deepStrictEqual(helper.calls.filter((c) => c[0] === 'close').map((c) => c[1].pid), [21], 'by its program name CalculatorApp');
+  const yt = await pc.closeApp('youtube');
+  assert.strictEqual(yt.code, 'not_allowed', 'a browser tab is never closed (that would close every Chrome window)');
+  assert.ok(!helper.calls.some((c) => c[0] === 'close' && (c[1].pid === 11 || c[1].pid === 12)));
+  assert.strictEqual((await pc.closeApp('main')).code, 'not_found', 'never by window title');
 });
 
 test('sites, search and YouTube first video', async () => {
@@ -144,9 +164,33 @@ test('sound, brightness, media keys, battery status', async () => {
   assert.match((await pc.volume({ mute: true })).te, /mute/);
   assert.match((await pc.volume({ mute: false })).te, /మళ్ళీ/);
   await pc.brightness({ change: -60 }); assert.strictEqual(state.bright, 5, 'never fully dark');
-  assert.ok((await pc.media('next')).ok); assert.strictEqual((await pc.media('jump')).ok, false);
+  assert.match((await pc.brightness({ change: -20 })).te, /ఇప్పటికే 5%/, 'already at the lowest: says so');
+  state.stuckBright = true;
+  const stuck = await pc.brightness({ level: 80 });
+  assert.strictEqual(stuck.ok, false); assert.match(stuck.te, /ఇంకా 5% దగ్గరే/, 'read back: a screen that does not change is told honestly');
+  state.stuckBright = false;
+  assert.strictEqual((await pc.media('jump')).ok, false);
   const st = await pc.status(); assert.match(st.te, /బ్యాటరీ 64%, ఛార్జ్ అవుతోంది/); assert.match(st.te, /శబ్దం \d+%/);
   state.noBright = true; await assert.rejects(pc.brightness({ change: 10 }), /no built-in/);
+});
+
+test('songs: a real pause / play through Windows sessions — "పాట ఆపు" never starts a song', async () => {
+  const { pc, state } = makePc();
+  state.sessions = [{ app: 'Chrome', status: 'Playing' }];
+  assert.strictEqual((await pc.media('pause')).te, 'పాట ఆపాను.');
+  assert.strictEqual(state.sessions[0].status, 'Paused');
+  const again = await pc.media('pause');
+  assert.strictEqual(again.te, 'ఇప్పుడు ఏ పాటా ప్లే అవ్వడం లేదు.'); assert.strictEqual(state.sessions[0].status, 'Paused', 'a second "ఆపు" does not start it again');
+  assert.strictEqual((await pc.media('play')).te, 'పాట మళ్ళీ మొదలుపెట్టాను.'); assert.strictEqual(state.sessions[0].status, 'Playing');
+  assert.strictEqual((await pc.media('play')).te, 'పాట ఇప్పటికే ప్లే అవుతోంది.');
+  assert.strictEqual((await pc.media('play_pause')).te, 'పాట ఆపాను.', 'the phone ⏯ button: real toggle');
+  assert.strictEqual((await pc.media('next')).te, 'తర్వాతి పాట.');
+  state.sessions = [];
+  assert.strictEqual((await pc.media('play')).code, 'not_found');
+  assert.ok(!(state.keys || []).length, 'no media key was pressed while Windows sessions work');
+  state.noSmtc = true;
+  const k = await pc.media('pause');
+  assert.deepStrictEqual(state.keys, ['play_pause']); assert.match(k.te, /చెప్పలేదు/, 'only when Windows has no sessions at all: one key press, said honestly');
 });
 
 test('screen: banking / payment / password windows are never sent', async () => {
@@ -184,20 +228,25 @@ test('yes-gate: only his later yes; never the model alone', () => {
   assert.strictEqual(g.answer(p.id + 1), null); assert.strictEqual(g.answer(p.id), 'restart'); assert.strictEqual(g.answer(p.id), null, 'once');
 });
 
-test('brain gets the PC tools only when the laptop runner is there; dispatch works', async () => {
-  assert.ok(!tools.declsFor({}).some((d) => d.name === 'open_app'));
-  const names = tools.declsFor({ pc: () => {} }).map((d) => d.name);
-  for (const n of ['open_app', 'close_app', 'youtube_play', 'find_files', 'power', 'look_at_screen', 'set_volume']) assert.ok(names.includes(n), n);
-  const r = await tools.run('open_app', { name: 'chrome' }, { pc: async (n, a) => ({ ok: true, te: `${n}:${a.name}` }) });
+test('brain gets ONE laptop job menu only when the laptop runner is there; dispatch works', async () => {
+  assert.ok(!tools.declsFor({}).some((d) => d.name === 'laptop'));
+  const decl = tools.declsFor({ pc: () => {} }).find((d) => d.name === 'laptop');
+  for (const j of ['media', 'volume', 'brightness', 'open_app', 'close_app', 'youtube', 'find_files', 'sleep', 'look_at_screen']) assert.ok(decl.parameters.properties.job.enum.includes(j), j);
+  assert.ok(!('confirmed' in decl.parameters.properties), 'the brain can never say "he said yes"');
+  const r = await tools.run('laptop', { job: 'open_app', name: 'chrome' }, { pc: async (job, a) => ({ ok: true, te: `${job}:${a.name}` }) });
   assert.strictEqual(r.te, 'open_app:chrome');
-  assert.strictEqual((await tools.run('open_app', {}, {})).error, 'not_available');
-  // the brain loop passes them through (OpenAI shape)
-  let body;
+  assert.strictEqual((await tools.run('laptop', { job: 'format_disk' }, { pc: async () => ({ ok: true }) })).error, 'unknown_job');
+  assert.strictEqual((await tools.run('laptop', { job: 'lock' }, {})).error, 'not_available');
+  // the brain loop passes it through (OpenAI shape), and after a laptop job there is NO second brain call
+  let bodies = [];
   const ctx = { settings: merge(DEFAULTS, { brain: { provider: 'openai', model: 'm' } }), key: async () => 'k-12345678', log: quiet,
-    fetch: async (_u, o) => { body = JSON.parse(o.body); return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'సరే' } }] }) }; }, pc: async () => ({}) };
-  await ai.think(ctx, [], 'Chrome తెరువు');
-  assert.ok(body.tools.some((t) => t.function.name === 'power'));
-  assert.ok(body.messages[0].content.includes('Sleep / shutdown / restart'));
+    fetch: async (_u, o) => { bodies.push(JSON.parse(o.body)); return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'సరే, తెరిచాను', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'laptop', arguments: '{"job":"open_app","name":"Google Chrome"}' } }] } }] }) }; },
+    pc: async (job, a) => ({ ok: true, te: `${a.name} తెరిచాను.` }) };
+  const out = await ai.think(ctx, [], 'Chrome తెరువు');
+  assert.strictEqual(bodies.length, 1, 'one brain call');
+  assert.ok(bodies[0].tools.some((t) => t.function.name === 'laptop'));
+  assert.ok(bodies[0].messages[0].content.includes('laptop tool'));
+  assert.strictEqual(out.calls[0].result.te, 'Google Chrome తెరిచాను.');
 });
 
 test('eyes: one screen picture to his own brain, per company shape', async () => {

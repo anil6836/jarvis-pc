@@ -22,6 +22,14 @@ const APP_ALIAS = {
   'task manager': 'task manager', 'control panel': 'control panel', whatsapp: 'whatsapp', spotify: 'spotify',
   vlc: 'vlc media player', telegram: 'telegram', clock: 'clock', 'snipping tool': 'snipping tool', terminal: 'terminal',
 };
+// Program (process) names of the common apps, for closing by exact name.
+const PROC = {
+  notepad: ['notepad'], 'google chrome': ['chrome'], 'microsoft edge': ['msedge'], 'file explorer': ['explorer'], 'visual studio code': ['code'],
+  'vlc media player': ['vlc'], calculator: ['calculatorapp', 'calculator'], settings: ['systemsettings'], paint: ['mspaint'], word: ['winword'],
+  excel: ['excel'], powerpoint: ['powerpnt'], 'task manager': ['taskmgr'], terminal: ['windowsterminal'], 'snipping tool': ['snippingtool'],
+  camera: ['windowscamera'], photos: ['photos', 'microsoft.photos'], whatsapp: ['whatsapp', 'whatsapp.root'], telegram: ['telegram'],
+  spotify: ['spotify'], clock: ['time'], 'control panel': ['control'],
+};
 const SITES = {
   youtube: 'https://www.youtube.com', google: 'https://www.google.com', gmail: 'https://mail.google.com',
   maps: 'https://maps.google.com', 'google maps': 'https://maps.google.com', whatsapp: 'https://web.whatsapp.com',
@@ -129,15 +137,17 @@ class Pc {
     return { ok: true, te: `${hit.app.name} తెరిచాను.`, data: { app: hit.app.name } };
   }
 
+  // Closes ONLY windows whose program name is exactly that app (notepad → notepad.exe). Never by window title:
+  // "close YouTube" must not close every Chrome window, and "Notepad" must not close "Notepad++".
   async closeApp(name) {
     if (!name) return { ok: false, te: 'ఏ app మూయాలో చెప్పండి.' };
-    const w0 = norm(name); const w = APP_ALIAS[w0] || w0; const ws = squash(w);
-    const procAlias = { 'google chrome': 'chrome', 'microsoft edge': 'msedge', 'file explorer': 'explorer', 'visual studio code': 'code', 'vlc media player': 'vlc' };
-    const pn = squash(procAlias[w] || w);
+    const w0 = norm(name); const w = APP_ALIAS[w0] || w0;
+    if (SITES[w0] && !PROC[w]) return { ok: false, code: 'not_allowed', te: `${name} browser లో ఒక tab — browser tabs నేను మూయను. పాట ఆపమంటే ఆపుతాను.` };
+    const prog = (x) => norm(x).replace(/\.exe$/, '');   // keeps "+" and "." so notepad ≠ notepad++
+    const want = new Set((PROC[w] || [w]).map(prog));
     const r = await this.d.helper.call('windows', {});
     const list = (r.windows || []).filter((x) => !/jarvis pc|electron/i.test(x.name + ' ' + x.title));
-    const short = pn.length < 4;   // "c", "app": only an exact process name, never "starts with"
-    const hits = list.filter((x) => squash(x.name) === pn || (!short && (squash(x.name).startsWith(pn) || (ws.length >= 4 && squash(x.title).includes(ws)))));
+    const hits = list.filter((x) => want.has(prog(x.name)));
     if (!hits.length) return { ok: false, code: 'not_found', te: `"${name}" ఇప్పుడు తెరిచి లేదు.` };
     for (const h of hits.slice(0, 6)) { try { await this.d.helper.call('close', { pid: h.pid }); } catch (e) { this.d.log.warn('pc: close ' + e.message); } }
     this.d.log.info(`pc: asked ${hits.length} window(s) to close (${hits[0].name})`);
@@ -261,16 +271,50 @@ class Pc {
 
   async brightness(a) {
     let level = a && a.level != null ? Number(a.level) : null;
-    if (level == null) { const cur = await this.d.helper.call('brightness_get', {}); level = cur.level + (Number(a && a.change) || 0); }
-    const r = await this.d.helper.call('brightness_set', { level: Math.max(5, Math.min(100, Math.round(level))) });
-    return { ok: true, te: `స్క్రీన్ వెలుగు ${r.level}% పెట్టాను.`, data: r };
+    let cur = null;
+    if (level == null) { cur = (await this.d.helper.call('brightness_get', {})).level; level = cur + (Number(a && a.change) || 0); }
+    const want = Math.max(5, Math.min(100, Math.round(level)));
+    if (cur != null && cur === want) return { ok: true, te: `స్క్రీన్ వెలుగు ఇప్పటికే ${want}% ఉంది${want === 100 ? ' (ఫుల్)' : want === 5 ? ' (అతి తక్కువ)' : ''}.`, data: { level: want } };
+    const r = await this.d.helper.call('brightness_set', { level: want });
+    // Read back: some screens take the request and stay the same. Then say so honestly.
+    if (typeof r.now === 'number' && r.now >= 0 && Math.abs(r.now - want) > 5) {
+      return { ok: false, code: 'failed', te: `వెలుగు ${want}% కి మార్చమని Windows కి చెప్పాను, కానీ స్క్రీన్ ఇంకా ${r.now}% దగ్గరే ఉంది — ఈ స్క్రీన్ Windows నుంచి మారడం లేదు.`, data: r };
+    }
+    return { ok: true, te: `స్క్రీన్ వెలుగు ${want}% పెట్టాను.`, data: { level: want } };
   }
 
+  // Songs: a REAL pause / play through Windows' own "now playing" sessions (YouTube in Chrome / Edge, Spotify …),
+  // so "పాట ఆపు" never starts a song and never reaches Jarvis PC's own voice. Only if Windows can't give those
+  // sessions at all, the old media key is pressed once (and the answer says it could not check).
   async media(key) {
-    const k = { play: 'play_pause', pause: 'play_pause', play_pause: 'play_pause', next: 'next', previous: 'previous', prev: 'previous', stop: 'stop' }[norm(key)];
+    const k = { play: 'play', resume: 'play', pause: 'pause', stop: 'pause', play_pause: 'toggle', toggle: 'toggle', next: 'next', previous: 'previous', prev: 'previous' }[norm(key)];
     if (!k) return { ok: false, te: 'ఆ పాట బటన్ అర్థం కాలేదు.' };
-    await this.d.helper.call('key', { key: k });
-    return { ok: true, te: { play_pause: 'పాట ఆపాను / మళ్ళీ మొదలుపెట్టాను.', next: 'తర్వాతి పాట.', previous: 'ముందు పాట.', stop: 'పాట ఆపేశాను.' }[k] };
+    let r;
+    try { r = await this.d.helper.call('media', { act: k }, 15e3); }
+    catch (e) {
+      if (!/smtc_unavailable/.test(e.message)) throw e;
+      const vk = { play: 'play_pause', pause: 'play_pause', toggle: 'play_pause', next: 'next', previous: 'previous' }[k];
+      await this.d.helper.call('key', { key: vk });
+      this.d.log.warn('pc: media sessions not available; pressed the media key');
+      return { ok: true, te: 'పాట బటన్ నొక్కాను (ఏ పాట ప్లే అవుతోందో Windows చెప్పలేదు — ఒకసారి చూడండి).', data: { key: vk } };
+    }
+    const act = r.act || k;
+    this.d.log.info(`pc: media ${act} → ${r.none ? 'no player' : r.nothing ? 'nothing to do' : r.already ? 'already playing' : (r.done || []).length + ' done'}`);
+    if (act === 'pause') {
+      if (r.none || r.nothing) return { ok: true, te: 'ఇప్పుడు ఏ పాటా ప్లే అవ్వడం లేదు.', data: r };
+      if (!(r.done || []).length) return { ok: false, code: 'failed', te: 'పాట ఆపమని చెప్పాను కానీ ఆ app ఒప్పుకోలేదు.', data: r };
+      if (r.playingNow > 0) return { ok: true, te: 'పాట ఆపాను, కానీ ఇంకో app లో ఇంకా ఏదో ప్లే అవుతోంది.', data: r };
+      return { ok: true, te: 'పాట ఆపాను.', data: r };
+    }
+    if (act === 'play') {
+      if (r.already) return { ok: true, te: 'పాట ఇప్పటికే ప్లే అవుతోంది.', data: r };
+      if (r.none || r.nothing) return { ok: false, code: 'not_found', te: 'ఆపి ఉన్న పాట ఏదీ లేదు. ఏ పాట కావాలో చెప్పండి — ఉదా: "తెలుగు పాటలు పెట్టు".', data: r };
+      if (!(r.done || []).length) return { ok: false, code: 'failed', te: 'పాట మొదలుపెట్టమని చెప్పాను కానీ ఆ app ఒప్పుకోలేదు.', data: r };
+      return { ok: true, te: 'పాట మళ్ళీ మొదలుపెట్టాను.', data: r };
+    }
+    if (r.none) return { ok: false, code: 'not_found', te: 'ఇప్పుడు ఏ పాటా తెరిచి లేదు.', data: r };
+    if (!(r.done || []).length) return { ok: false, code: 'failed', te: 'ఆ app తర్వాతి / ముందు పాటకి ఒప్పుకోలేదు.', data: r };
+    return { ok: true, te: act === 'next' ? 'తర్వాతి పాట.' : 'ముందు పాట.', data: r };
   }
 
   async status() {
@@ -299,4 +343,4 @@ class Pc {
   }
 }
 
-module.exports = { Pc, matchApp, firstVideoId, siteUrl, blocked, blockedUrl, blockedSearch, canOpen, fileMatches, BLOCK, SECRET_SCREEN, KINDS, SITES };
+module.exports = { Pc, matchApp, firstVideoId, siteUrl, blocked, blockedUrl, blockedSearch, canOpen, fileMatches, BLOCK, SECRET_SCREEN, KINDS, SITES, PROC };

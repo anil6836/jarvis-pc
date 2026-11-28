@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld('jarvis', {
     status: () => inv('link:status'),
   },
   confirm: (id, yes) => inv('confirm:answer', id, yes),
+  quickList: () => inv('quick:list'),
+  modelTest: { plan: () => inv('modeltest:plan'), run: () => inv('modeltest:run'), stop: () => inv('modeltest:stop') },
   openFound: (n) => inv('files:open', n),
   cancelPower: () => inv('power:cancel'),
   open: (what) => inv('open', what),

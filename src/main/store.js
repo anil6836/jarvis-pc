@@ -8,7 +8,7 @@ const PROVIDERS = ['openai', 'gemini', 'anthropic', 'venice', 'sarvam'];
 
 const DEFAULTS = Object.freeze({
   brain: { provider: '', model: '' },
-  ears: { provider: '', model: '' },
+  ears: { provider: '', model: '', retry: false },   // retry: Telugu came back in Urdu / Arabic letters → send the same sound once more
   voice: { provider: '', model: '', voice: '' },
   wake: { on: true, level: 'normal' },   // level: easy | normal | strict
   city: '',
@@ -16,6 +16,7 @@ const DEFAULTS = Object.freeze({
   startWithWindows: false,
   startHidden: true,                      // when started with Windows, stay in the tray
   pc: { allowPhone: true, phonePower: false },   // phase 2: phone / watch may run laptop jobs; shutdown / restart from the phone only if he allows
+  quick: { on: true },                    // ⚡ quick words: everyday laptop jobs without any AI
 });
 
 function clone(o) { return JSON.parse(JSON.stringify(o)); }

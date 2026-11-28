@@ -1,6 +1,6 @@
 'use strict';
-// Tools the brain may call. Phase 1: time / date, weather (Open-Meteo, free, no key).
-// Phase 2 (PC_DECLS): running the laptop — done by ctx.pc (see main.js / pc.js).
+// Tools the brain may call: time / date, weather (Open-Meteo, free, no key), and ONE "laptop" job menu
+// (done by ctx.pc → jobs.js; the same jobs as the phone's buttons and the ⚡ quick words).
 
 const TE_DAYS = ['ఆదివారం', 'సోమవారం', 'మంగళవారం', 'బుధవారం', 'గురువారం', 'శుక్రవారం', 'శనివారం'];
 const TE_MONTHS = ['జనవరి', 'ఫిబ్రవరి', 'మార్చి', 'ఏప్రిల్', 'మే', 'జూన్', 'జూలై', 'ఆగస్టు', 'సెప్టెంబర్', 'అక్టోబర్', 'నవంబర్', 'డిసెంబర్'];
@@ -57,36 +57,52 @@ const DECLS = [
   },
 ];
 
-const PC_DECLS = [
-  { name: 'open_app', description: "Open an app installed on this Windows laptop, by its English name (e.g. 'Google Chrome', 'Notepad', 'Calculator', 'Settings', 'File Explorer', 'VLC'). Not for websites. Banking / payment apps are refused.",
-    parameters: { type: 'object', properties: { name: { type: 'string', description: 'App name in English letters' } }, required: ['name'] } },
-  { name: 'close_app', description: 'Close an open app window gracefully (the app itself asks to save unsaved work).',
-    parameters: { type: 'object', properties: { name: { type: 'string', description: 'App name in English letters' } }, required: ['name'] } },
-  { name: 'open_website', description: "Open a website in the laptop's browser: a common name (youtube, gmail, google, maps, whatsapp, news, drive, wikipedia) or an address like example.com. Banking / payment sites are refused.",
-    parameters: { type: 'object', properties: { site: { type: 'string' } }, required: ['site'] } },
-  { name: 'web_search', description: "Search Google in the laptop's browser and show the results there.",
-    parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } },
-  { name: 'youtube_play', description: "Play something on YouTube on the laptop: searches YouTube and opens the first video (it plays in the browser). Use for 'YouTube లో X పెట్టు'. Write the search in the language that finds it best (e.g. 'telugu songs').",
-    parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } },
-  { name: 'find_files', description: "Find files on this laptop by words in the file NAME (English letters), newest first, up to 8. Optional kind narrows by type.",
-    parameters: { type: 'object', properties: { query: { type: 'string', description: 'words from the file name' }, kind: { type: 'string', enum: ['photo', 'video', 'pdf', 'document', 'excel', 'music', 'slides', 'zip'] } }, required: ['query'] } },
-  { name: 'open_found_file', description: 'Open one of the files from the last find_files list, by its number (1 = first).',
-    parameters: { type: 'object', properties: { number: { type: 'integer', minimum: 1, maximum: 8 } }, required: ['number'] } },
-  { name: 'set_volume', description: "Laptop sound: give level (0-100) OR change (e.g. 10 louder, -10 softer) OR mute true/false.",
-    parameters: { type: 'object', properties: { level: { type: 'number' }, change: { type: 'number' }, mute: { type: 'boolean' } }, required: [] } },
-  { name: 'set_brightness', description: 'Laptop screen brightness: give level (5-100) OR change (e.g. 20 / -20).',
-    parameters: { type: 'object', properties: { level: { type: 'number' }, change: { type: 'number' } }, required: [] } },
-  { name: 'media_key', description: 'Press a media key for whatever is playing (YouTube, music apps): play_pause, next, previous, stop.',
-    parameters: { type: 'object', properties: { key: { type: 'string', enum: ['play_pause', 'next', 'previous', 'stop'] } }, required: ['key'] } },
-  { name: 'laptop_status', description: 'Laptop battery level / charging and sound level.',
-    parameters: { type: 'object', properties: {}, required: [] } },
-  { name: 'power', description: "Laptop power. lock and cancel_shutdown happen at once. sleep / shutdown / restart: FIRST call WITHOUT confirmed — it returns a question; say exactly that question to Anil and stop. Only after Anil clearly says yes in his NEXT message, call again with confirmed=true. Never set confirmed=true on your own.",
-    parameters: { type: 'object', properties: { action: { type: 'string', enum: ['lock', 'sleep', 'shutdown', 'restart', 'cancel_shutdown'] }, confirmed: { type: 'boolean' } }, required: ['action'] } },
-  { name: 'look_at_screen', description: "Look at the laptop screen right now and answer Anil's question about it (a screen picture goes once to Anil's chosen brain; not saved). Refuses banking / payment / password screens.",
-    parameters: { type: 'object', properties: { question: { type: 'string' } }, required: ['question'] } },
-];
-const PC_NAMES = new Set(PC_DECLS.map((d) => d.name));
-function declsFor(ctx) { return ctx && ctx.pc ? DECLS.concat(PC_DECLS) : DECLS; }
+// ONE job menu for the brain — the same jobs the phone's buttons and the ⚡ quick words use (see jobs.js).
+// The brain only picks a job; Jarvis PC does it and says the REAL result itself (the brain never says "done").
+const JOBS = ['media', 'volume', 'brightness', 'open_app', 'close_app', 'open_site', 'web_search', 'youtube', 'find_files', 'open_found_file',
+  'status', 'lock', 'sleep', 'shutdown', 'restart', 'cancel_shutdown', 'look_at_screen'];
+const LAPTOP = {
+  name: 'laptop',
+  description: 'Do ONE job on this Windows laptop (call once per job). Fill only the fields that job needs:\n' +
+    'media: key = pause | play | next | previous. "పాట ఆపు" = pause, "పాట ప్లే చేయి / మళ్ళీ" = play.\n' +
+    'volume: to = level 0-100 ("30 కి", "30 శాతానికి", "to 30"; full = 100) OR step = +N / -N ("20 శాతం పెంచు" = +20; no number = +10 / -10) OR mute = true / false.\n' +
+    'brightness: to = 5-100 OR step = +N / -N (no number = +20 / -20).\n' +
+    'open_app / close_app: name = the app name in English letters (Notepad, Google Chrome, Calculator, File Explorer, VLC …). Banking / payment apps are refused.\n' +
+    'open_site: site = youtube, gmail, google, maps, news, drive, wikipedia, whatsapp web, or an address like example.com.\n' +
+    'web_search: query = what to search on Google (results open in the browser).\n' +
+    'youtube: query = the song / video to play on YouTube (first video opens and plays).\n' +
+    'find_files: query = words from the file NAME in English letters; kind = photo | video | pdf | document | excel | music | slides | zip (optional).\n' +
+    'open_found_file: number = which file from the last find_files list.\n' +
+    'status: battery and sound level. lock, cancel_shutdown: happen at once.\n' +
+    'sleep / shutdown / restart: just call it — Jarvis PC asks Anil itself and does it only after his yes.\n' +
+    'look_at_screen: question = what Anil wants to know about the screen.',
+  parameters: {
+    type: 'object',
+    properties: {
+      job: { type: 'string', enum: JOBS },
+      key: { type: 'string', enum: ['pause', 'play', 'next', 'previous'] },
+      to: { type: 'number' }, step: { type: 'number' }, mute: { type: 'boolean' },
+      name: { type: 'string' }, site: { type: 'string' }, query: { type: 'string' },
+      kind: { type: 'string', enum: ['photo', 'video', 'pdf', 'document', 'excel', 'music', 'slides', 'zip'] },
+      number: { type: 'integer' }, question: { type: 'string' },
+    },
+    required: ['job'],
+  },
+};
+function declsFor(ctx) { return ctx && ctx.pc ? DECLS.concat([LAPTOP]) : DECLS; }
+
+// What Jarvis PC says from the tool data itself (used when the brain does not get a second turn).
+function timeLine(n) { return `ఇప్పుడు ${n.time}. ఈరోజు ${n.weekday}, ${n.date}.`; }
+function weatherLine(w) {
+  if (!w) return '';
+  if (w.error === 'no_place') return w.say;
+  if (w.error === 'place_not_found') return `"${w.place}" అనే ఊరు దొరకలేదు.`;
+  if (w.error) return 'వాతావరణం తెలుసుకోలేకపోయాను.';
+  const r = w.rain_chance_pct != null ? `, వర్షం అవకాశం ${w.rain_chance_pct}%` : '';
+  const mm = `గరిష్ఠం ${Math.round(w.max_c)}°, కనిష్ఠం ${Math.round(w.min_c)}°`;
+  if (w.day === 'tomorrow') return `${w.place} లో రేపు ${w.sky}; ${mm}${r}.`;
+  return w.now ? `${w.place} లో ఇప్పుడు ${Math.round(w.now.temp_c)}°C, ${w.now.sky}. ఈరోజు ${mm}${r}.` : `${w.place} లో ఈరోజు ${w.sky}; ${mm}${r}.`;
+}
 
 async function getJson(fetchFn, url) {
   const r = await fetchFn(url, { headers: { 'User-Agent': 'JarvisPC' } });
@@ -127,22 +143,27 @@ async function weather(fetchFn, place, day) {
   return out;
 }
 
-// Runs one tool call. Never throws: errors come back as {error}.
+// Runs one tool call. Never throws: errors come back as {error, te}.
+// ctx.practice (🧪 model test): nothing is done and nothing is fetched — the call is only recorded.
 async function run(name, args, ctx) {
   try {
-    if (name === 'get_time') return nowText(ctx.now ? ctx.now() : new Date());
+    const a = args || {};
+    if (name === 'get_time') { const n = nowText(ctx.now ? ctx.now() : new Date()); return { ...n, te: timeLine(n) }; }
     if (name === 'get_weather') {
-      const a = args || {};
-      return await weather(ctx.fetch, a.place || ctx.city || '', a.day);
+      if (ctx.practice) return { practice: true, te: '(పరీక్ష) వాతావరణం' };
+      const w = await weather(ctx.fetch, a.place || ctx.city || '', a.day);
+      return { ...w, te: weatherLine(w) };
     }
-    if (PC_NAMES.has(name)) {
-      if (!ctx.pc) return { error: 'not_available' };
-      return await ctx.pc(name, args || {});
+    if (name === 'laptop') {
+      if (!ctx.pc) return { error: 'not_available', te: 'ఈ పని ఇక్కడ అందుబాటులో లేదు.' };
+      if (!JOBS.includes(a.job)) return { ok: false, error: 'unknown_job', te: 'ఆ పని నాకు తెలియదు.' };
+      const { job, ...rest } = a;
+      return await ctx.pc(job, rest);
     }
-    return { error: 'unknown_tool' };
+    return { error: 'unknown_tool', te: 'ఆ పని నాకు తెలియదు.' };
   } catch (e) {
-    return { error: 'failed', detail: String(e && e.message || e).slice(0, 120) };
+    return { error: 'failed', detail: String(e && e.message || e).slice(0, 120), te: 'ఆ పని కాలేదు.' };
   }
 }
 
-module.exports = { DECLS, PC_DECLS, PC_NAMES, declsFor, run, nowText, weatherWord, teTime, istParts };
+module.exports = { DECLS, LAPTOP, JOBS, declsFor, run, nowText, weatherWord, weatherLine, timeLine, teTime, istParts };

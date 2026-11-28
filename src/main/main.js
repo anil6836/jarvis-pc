@@ -21,6 +21,10 @@ const update = require('./update');
 const { WinHelper } = require('./winhelper');
 const { Pc } = require('./pc');
 const { Gate } = require('./confirm');
+const { makeJobs, toolError } = require('./jobs');
+const { Turns } = require('./turn');
+const quick = require('./quick');
+const modeltest = require('./modeltest');
 
 const ROOT = path.join(__dirname, '..', '..');      // app root (inside app.asar when installed)
 const RENDERER = path.join(__dirname, '..', 'renderer');
@@ -32,6 +36,9 @@ const HOTKEY = 'Control+Alt+J';
 
 // The "listening" tone and Jarvis's voice must play even when the answer comes from a wake word (no click).
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+// Jarvis PC's own voice must never become Windows' "now playing" app: then the media keys and "పాట ఆపు"
+// would reach Jarvis instead of YouTube. (Pause / play goes to the right app through Windows' sessions.)
+app.commandLine.appendSwitch('disable-features', 'HardwareMediaKeyHandling,MediaSessionService');
 
 process.on('uncaughtException', (e) => log.error('uncaught', e));
 process.on('unhandledRejection', (e) => log.error('unhandled', e));
@@ -57,7 +64,7 @@ function start() {
     encrypt: (s) => safeStorage.encryptStringAsync(s),
     decrypt: async (b) => { const r = await safeStorage.decryptStringAsync(b); return typeof r === 'string' ? r : r.result; },
   };
-  let store = null, link = null, helper = null, pc = null;
+  let store = null, link = null, helper = null, pc = null, jobs = null, turns = null;
   const CHAT_FILE = path.join(DATA, 'chat.json');
   let chat = [];   // [{role:'user'|'assistant', text, via, at}]
 
@@ -75,6 +82,11 @@ function start() {
     chat = readJson(CHAT_FILE, []).slice(-60);
     helper = new WinHelper({ script: HELPER_PS, log });
     pc = new Pc({ helper, openExternal: (u) => shell.openExternal(u), openPath: (p) => shell.openPath(p), showInFolder: (p) => shell.showItemInFolder(p), fetch: fetchFn, log, home: os.homedir(), fsp: fs.promises });
+    jobs = makeJobs({ pc, doPower, lookScreen, gate, send, notify, settings: () => store.get(), log });
+    turns = new Turns({
+      settings: () => store.get(), aiCtx, think: ai.think, jobs, gate, doPower, send, log,
+      chat: { all: () => chat, push: (m) => chat.push(m), drop: (m) => { const i = chat.lastIndexOf(m); if (i >= 0) chat.splice(i, 1); }, save: saveChat },
+    });
 
     link = new Link({
       fetch: fetchFn,
@@ -229,38 +241,7 @@ function start() {
 
   function saveChat() { try { writeAtomic(CHAT_FILE, JSON.stringify(chat.slice(-60))); } catch (e) { log.warn('chat save', e.message); } }
 
-  // ---------- one brain turn (window or phone) ----------
-  let turnNo = 0;
-  async function askBrain(text, via, source) {
-    const q = String(text || '').trim().slice(0, 4000);
-    if (!q) return { ok: false, error: 'ఖాళీ ప్రశ్న' };
-    const past = chat.filter((m) => m.role === 'user' || m.role === 'assistant').map((m) => ({ role: m.role, text: m.text }));
-    const user = { role: 'user', text: q, via: via || 'typed', at: Date.now() };
-    chat.push(user);
-    if (source === 'phone') send('chat-add', user);
-    const turn = ++turnNo;
-    const t0 = Date.now();
-    try {
-      const ctx = { ...aiCtx(), pc: (name, args) => pcTool(name, args, { turn, text: q, source }) };
-      const r = await ai.think(ctx, past, q);
-      const a = { role: 'assistant', text: r.text || '…', at: Date.now() };
-      chat.push(a); saveChat();
-      if (source === 'phone') send('chat-add', a);
-      log.info(`brain ${store.get().brain.provider}/${store.get().brain.model}: ${Date.now() - t0} ms${r.tools.length ? ' tools ' + r.tools.join(',') : ''}${source === 'phone' ? ' (from the phone)' : ''}`);
-      return { ok: true, text: a.text, ms: Date.now() - t0 };
-    } catch (e) {
-      const i = chat.lastIndexOf(user); if (i >= 0) chat.splice(i, 1);
-      log.warn('brain failed:', e.message);
-      return { ok: false, error: ai.teError(e, 'brain') };
-    }
-  }
-
-  // ---------- phase 2: running the laptop ----------
-  const POWER_Q = {
-    sleep: 'Anil, ల్యాప్‌టాప్‌ని sleep లో పెట్టమంటారా?',
-    shutdown: 'Anil, ల్యాప్‌టాప్‌ని ఆపేయమంటారా (shutdown)? ఆపే ముందు 60 సెకన్లు టైమ్ ఉంటుంది; సేవ్ చేయని పని ఉంటే Windows అడుగుతుంది.',
-    restart: 'Anil, ల్యాప్‌టాప్‌ని restart చేయమంటారా? ముందు 60 సెకన్లు టైమ్ ఉంటుంది; సేవ్ చేయని పని ఉంటే Windows అడుగుతుంది.',
-  };
+  // ---------- running the laptop (jobs.js does the jobs; these are the parts that need Electron) ----------
   const gate = new Gate();   // a sleep / shutdown / restart waiting for his yes
 
   function runWin(cmd, args) { return new Promise((res) => execFile(cmd, args, { windowsHide: true }, (err) => res(err))); }
@@ -322,22 +303,6 @@ function start() {
     return { ok: false, te: 'ఆ పని అర్థం కాలేదు.' };
   }
 
-  async function powerTool(a, t) {
-    const action = a && a.action;
-    if (action === 'lock') return doPower('lock');
-    if (action === 'cancel_shutdown') return doPower('cancel');
-    if (!POWER_Q[action]) return { ok: false, te: 'ఆ పని అర్థం కాలేదు.' };
-    if (t.source === 'phone' && (action === 'shutdown' || action === 'restart') && !store.get().pc.phonePower) {
-      return { ok: false, code: 'not_allowed', te: 'ఫోన్ నుంచి shutdown / restart కి Jarvis PC Settings లో అనుమతి లేదు.' };
-    }
-    // Only his own yes, in a LATER message than the question, lets it happen.
-    const g = gate.request(action, a.confirmed, t.turn, t.source, t.text);
-    if (g === 'go') { send('confirm-gone', {}); return doPower(action); }
-    if (t.source !== 'phone') send('confirm', { id: g.id, action, te: POWER_Q[action] });
-    log.info(`pc: ${action} asked first`);
-    return { ok: false, code: 'need_confirm', te: POWER_Q[action] };
-  }
-
   function wait(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
   async function lookScreen(question) {
@@ -362,77 +327,18 @@ function start() {
     return { ok: true, te: answer || 'స్క్రీన్‌లో ఏమీ స్పష్టంగా కనిపించలేదు.' };
   }
 
-  function toolError(e) {
-    const m = String(e && e.message || e);
-    if (m === 'not_windows') return { ok: false, te: 'ఈ పని Windows లో మాత్రమే.' };
-    if (e && e.code && ai.teError) return { ok: false, te: ai.teError(e, 'brain') };
-    if (/no built-in screen brightness/.test(m)) return { ok: false, te: 'ఈ స్క్రీన్ వెలుగు Windows నుంచి మార్చలేను (బయటి monitor అయితే దాని బటన్లతో మార్చండి).' };
-    return { ok: false, te: 'ఆ పని కాలేదు: ' + m.slice(0, 120) };
-  }
-
-  async function pcTool(name, a, t) {
-    log.info(`pc tool: ${name}${t.source === 'phone' ? ' (phone)' : ''}`);
-    try {
-      switch (name) {
-        case 'open_app': return await pc.openApp(a.name);
-        case 'close_app': return await pc.closeApp(a.name);
-        case 'open_website': return await pc.openSite(a.site);
-        case 'web_search': return await pc.search(a.query);
-        case 'youtube_play': return await pc.youtube(a.query);
-        case 'find_files': {
-          const r = await pc.findFiles(a.query, a.kind);
-          if (r.ok) send('files', r.data.files.map((f, i) => ({ n: i + 1, name: f.name, dir: path.dirname(f.path), size: f.size, mtime: f.mtime })));
-          return { ok: r.ok, code: r.code, te: r.te, files: r.data ? r.data.files.map((f, i) => `${i + 1}. ${f.name}`) : [] };
-        }
-        case 'open_found_file': return await pc.openFound(a.number);
-        case 'set_volume': return await pc.volume(a);
-        case 'set_brightness': return await pc.brightness(a);
-        case 'media_key': return await pc.media(a.key);
-        case 'laptop_status': return await pc.status();
-        case 'power': return await powerTool(a, t);
-        case 'look_at_screen': return await lookScreen(a.question);
-        default: return { ok: false, te: 'ఆ పని నాకు తెలియదు.' };
-      }
-    } catch (e) {
-      log.warn(`pc tool ${name} failed: ${e.message}`);
-      return toolError(e);
-    }
-  }
-
-  // phone -> laptop (W83 and "ల్యాప్‌టాప్‌కి చెప్పు"). The phone asks Anil before sleep / shutdown / restart.
+  // phone -> laptop (W83 buttons and "ల్యాప్‌టాప్‌కి: …"). The phone asks Anil itself before its sleep / shutdown / restart buttons.
   async function phoneCommand(m) {
     const s = store.get().pc;
     if (!s.allowPhone) return { ok: false, code: 'not_allowed', te: 'Jarvis PC Settings లో "ఫోన్ / వాచ్ నుంచి పనులు" ఆఫ్ లో ఉంది.' };
     if (m.k === 'ask') {
-      const r = await askBrain(String(m.text || '').slice(0, 500), 'phone', 'phone');
+      const r = await turns.handle(String(m.text || '').slice(0, 500), 'phone', 'phone');
       return r.ok ? { ok: true, te: r.text } : { ok: false, code: 'failed', te: r.error };
     }
-    const a = m.args || {};
     log.info(`phone cmd: ${m.action}`);
-    try {
-      switch (m.action) {
-        case 'status': { const r = await pc.status(); r.data = { ...(r.data || {}), app: VERSION }; return r; }
-        case 'lock': return await doPower('lock');
-        case 'cancel_shutdown': return await doPower('cancel');
-        case 'sleep': return m.confirmed === true ? await doPower('sleep') : { ok: false, code: 'need_confirm', te: POWER_Q.sleep };
-        case 'shutdown': case 'restart':
-          if (!s.phonePower) return { ok: false, code: 'not_allowed', te: 'ఫోన్ నుంచి shutdown / restart కి Jarvis PC Settings లో అనుమతి లేదు.' };
-          return m.confirmed === true ? await doPower(m.action) : { ok: false, code: 'need_confirm', te: POWER_Q[m.action] };
-        case 'volume': return await pc.volume({ level: a.to, change: a.step, mute: a.mute });
-        case 'media': return await pc.media(a.key);
-        case 'open_app': return await pc.openApp(a.name);
-        case 'close_app': return await pc.closeApp(a.name);
-        case 'youtube': return await pc.youtube(a.query);
-        case 'open_site': return await pc.openSite(a.site);
-        case 'say': {
-          const text = String(a.text || '').trim().slice(0, 200);
-          if (!text) return { ok: false, te: 'ఏమి చెప్పాలో రాలేదు.' };
-          send('phone-say', { text }); notify('📱 ' + text);
-          return { ok: true, te: 'ల్యాప్‌టాప్‌లో చెప్పాను.' };
-        }
-        default: return { ok: false, code: 'unknown', te: 'ఈ పని Jarvis PC కి ఇంకా తెలియదు (కొత్త వెర్షన్ కావాలేమో).' };
-      }
-    } catch (e) { log.warn(`phone cmd ${m.action} failed: ${e.message}`); return { ...toolError(e), code: 'failed' }; }
+    const r = await jobs.run(m.action, m.args || {}, { source: 'phone', button: true, confirmed: m.confirmed === true });
+    if (m.action === 'status' && r.ok) r.data = { ...(r.data || {}), app: VERSION };
+    return r;
   }
 
   // ---------- IPC ----------
@@ -469,7 +375,8 @@ function start() {
     });
     handle('voices', (provider, model) => ai.voicesFor(provider, model));
 
-    handle('ask', (text, via) => askBrain(text, via, 'window'));
+    handle('ask', (text, via) => turns.handle(text, via, 'window'));
+    handle('quick:list', () => quick.LIST);
 
     handle('confirm:answer', async (id, yes) => {
       const action = gate.answer(id);
@@ -484,9 +391,17 @@ function start() {
     handle('hear', async (wav) => {
       const t0 = Date.now();
       try {
-        const text = await ai.hear(aiCtx(), Buffer.from(wav));
-        log.info(`ears ${store.get().ears.provider}/${store.get().ears.model}: ${Date.now() - t0} ms, ${text ? text.length + ' letters' : 'nothing'}`);
-        return { ok: true, text };
+        const ears = store.get().ears;
+        let text = await ai.hear(aiCtx(), Buffer.from(wav));
+        let odd = quick.isOdd(text), again = false;
+        // Telugu came back in Urdu / Arabic letters: never acted on. Only with his 🔁 switch on, the SAME sound goes once more.
+        if (odd && ears.retry) {
+          again = true;
+          const t2 = await ai.hear(aiCtx(), Buffer.from(wav), true);
+          if (t2 && !quick.isOdd(t2)) { text = t2; odd = false; }
+        }
+        log.info(`ears ${ears.provider}/${ears.model}: ${Date.now() - t0} ms, ${text ? text.length + ' letters' : 'nothing'}${odd ? ' (other letters — not acted on)' : ''}${again ? ' (asked twice)' : ''}`);
+        return { ok: true, text, odd, again };
       } catch (e) {
         log.warn('ears failed:', e.message);
         return { ok: false, error: ai.teError(e, 'ears') };
@@ -510,6 +425,22 @@ function start() {
         log.warn('voice failed:', e.message);
         return { ok: false, id, error: ai.teError(e, 'voice') };
       }
+    });
+
+    // 🧪 model test: practice only (nothing happens on the laptop, nothing saved in the chat)
+    let testing = false, testStop = false;
+    handle('modeltest:plan', () => modeltest.plan(store.get()));
+    handle('modeltest:stop', () => { testStop = true; return true; });
+    handle('modeltest:run', async () => {
+      if (testing) return { ok: false, error: 'పరీక్ష ఇప్పటికే నడుస్తోంది.' };
+      testing = true; testStop = false;
+      const b = store.get().brain;
+      log.info(`model test: ${b.provider}/${b.model} start (practice, nothing done)`);
+      try {
+        const r = await modeltest.run({ aiCtx }, (step) => send('modeltest', step), () => testStop);
+        log.info(`model test: ${b.provider}/${b.model} → ${r.pass}/${r.done} right, ${r.lies} "done" without doing, ${r.errors} errors`);
+        return { ok: true, ...r, provider: b.provider, model: b.model };
+      } finally { testing = false; }
     });
 
     handle('chat:history', () => chat.slice(-60));

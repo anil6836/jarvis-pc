@@ -72,8 +72,14 @@
     body.append(sec('🔑 Keys', 'మీ key లు ఇక్కడ మాత్రమే టైప్ చేయండి — చాట్‌లో ఎప్పుడూ పెట్టకండి. Windows సొంత lock తో దాచబడతాయి; స్క్రీన్‌పై మళ్ళీ కనిపించవు.' + (st.lockOk ? '' : ' ⚠️ ఈ PC లో Windows lock అందుబాటులో లేదు — key సేవ్ కాదు.'), ...keyRows));
 
     // ---- brain / ears / voice ----
-    body.append(modelSection('🧠 మెదడు (ఆలోచించేది)', 'కంపెనీ, మోడల్ మీరే ఎంచుకోండి. Jarvis ఎప్పుడూ తనంతట తాను మోడల్ మార్చదు.', 'brain', BRAIN, s.brain, false));
-    body.append(modelSection('👂 వినడం (మీ మాట → అక్షరాలు)', 'మీరు మాట్లాడినది అక్షరాలుగా మార్చే కంపెనీ, మోడల్. Saaras / Saarika = Sarvam.', 'ears', EARS, s.ears, false));
+    const brainSec = modelSection('🧠 మెదడు (ఆలోచించేది)', 'కంపెనీ, మోడల్ మీరే ఎంచుకోండి. Jarvis ఎప్పుడూ తనంతట తాను మోడల్ మార్చదు. ల్యాప్‌టాప్ పని జరిగితే Jarvis PC ఆ పని నిజమైన ఫలితాన్నే చెబుతుంది; మోడల్ పని చేయకుండా "చేశాను" అంటే ఆ మాట మీకు చేరదు.', 'brain', BRAIN, s.brain, false);
+    brainSec.append(testBox());
+    body.append(brainSec);
+    const earsSec = modelSection('👂 వినడం (మీ మాట → అక్షరాలు)', 'మీరు మాట్లాడినది అక్షరాలుగా మార్చే కంపెనీ, మోడల్. Saaras / Saarika = Sarvam. తెలుగు మాటలు ఉర్దూ / అరబిక్ అక్షరాల్లో వస్తే Jarvis ఏ పనీ చేయదు — "నేను విన్నది: …" చూపించి మళ్ళీ చెప్పమంటుంది.', 'ears', EARS, s.ears, false);
+    const emsg = line();
+    earsSec.append(el('label', { class: 'check' }, (() => { const c = el('input', { type: 'checkbox' }); c.checked = !!s.ears.retry; c.onchange = () => save({ ears: { ...window.App.settings().ears, retry: c.checked } }, emsg); return c; })(),
+      document.createTextNode('🔁 అలా వేరే అక్షరాల్లో వస్తే, అదే మాటను ఒకసారి మళ్ళీ పంపు (ఆ ఒక్కసారి వినడం ఖర్చు రెండింతలు)')), emsg);
+    body.append(earsSec);
     body.append(modelSection('🔊 గొంతు (Jarvis మాట్లాడేది)', '"వద్దు" ఎంచుకుంటే జవాబు అక్షరాలుగా మాత్రమే వస్తుంది.', 'voice', VOICE, s.voice, true));
 
     function modelSection(title, note, kind, provs, cur, isVoice) {
@@ -128,6 +134,14 @@
       return sec(title, note, ...rows);
     }
 
+    // ---- ⚡ quick words ----
+    const qmsg = line();
+    const qlist = el('div', { class: 'qlist' });
+    window.jarvis.quickList().then((list) => { for (const [k, v] of list) qlist.append(el('b', { text: k }), el('span', { text: v })); });
+    body.append(sec('⚡ క్విక్ మాటలు (AI లేకుండా)', 'రోజూ చేసే ఈ పనులు మీ మెదడు మోడల్ లేకుండానే, ఖర్చు లేకుండా, ఒక్క సెకనులో జరుగుతాయి. ఫోన్ నుంచి "ల్యాప్‌టాప్‌కి: …" అన్నా ఇదే లిస్ట్. "వద్దు / ఆపకు / don\'t" ఉన్న మాటలు ఎప్పుడూ ఇక్కడ చేయదు. ఇందులో లేని మాట మీ మెదడుకి వెళ్తుంది.',
+      el('label', { class: 'check' }, (() => { const c = el('input', { type: 'checkbox' }); c.checked = !s.quick || s.quick.on !== false; c.onchange = () => save({ quick: { on: c.checked } }, qmsg); return c; })(), document.createTextNode('⚡ క్విక్ మాటలు ఆన్')),
+      qlist, qmsg));
+
     // ---- phase 2: running the laptop ----
     const pmsg = line();
     const pcs = s.pc || { allowPhone: true, phonePower: false };
@@ -176,5 +190,46 @@
       umsg));
   }
 
-  window.SettingsSheet = { render, NAMES };
+  // ---- 🧪 model test (practice only: nothing happens on the laptop, nothing saved in the chat) ----
+  let testUi = null;
+  function testBox() {
+    const box = el('div', { class: 'testbox' });
+    const start = el('button', { class: 'btn', text: '🧪 ఈ మోడల్‌ని పరీక్షించు', onclick: async () => {
+      const p = await window.jarvis.modelTest.plan();
+      box.textContent = '';
+      if (!p.provider || !p.model) { box.append(el('p', { class: 'plan', text: 'ముందు పైన కంపెనీ, మోడల్ ఎంచుకోండి.' }), start); return; }
+      box.append(el('p', { class: 'plan', text: `మీ మెదడు (${p.provider} / ${p.model}) కి ${p.n} తెలుగు వాక్యాలు ఒక్కొక్కటిగా పంపుతాను — ప్రాక్టీస్ మాత్రమే: ల్యాప్‌టాప్‌లో ఏ పనీ జరగదు, చాట్‌లో సేవ్ అవ్వదు. ` +
+        `సుమారు ${p.n} requests, మొత్తం ~${p.tokens.toLocaleString('en-IN')} tokens మీ ${NAMES[p.provider] || p.provider} account లో పడతాయి (ఖర్చు ఆ మోడల్ ధర మీద ఆధారం — చిన్న మోడల్స్‌కి కొద్దిగా, పెద్ద మోడల్స్‌కి ఎక్కువ).` }));
+      const go = el('button', { class: 'btn', text: '▶ మొదలుపెట్టు', onclick: () => runTest(box) });
+      const no = el('button', { class: 'btn dim', text: '✕ వద్దు', onclick: () => { box.textContent = ''; box.append(start); } });
+      box.append(el('div', { class: 'row' }, go, no));
+    } });
+    box.append(start);
+    return box;
+  }
+  async function runTest(box) {
+    box.textContent = '';
+    const rows = el('div', { class: 'testrows' });
+    const sum = el('div', { class: 'testsum', text: 'పంపుతున్నాను…' });
+    const stop = el('button', { class: 'btn dim', text: '⏹ ఆపు', onclick: () => { window.jarvis.modelTest.stop(); stop.disabled = true; } });
+    box.append(rows, sum, stop);
+    testUi = { rows, sum };
+    const r = await window.jarvis.modelTest.run();
+    testUi = null; stop.remove();
+    if (!r.ok) { sum.textContent = r.error; return; }
+    sum.textContent = `${r.provider} / ${r.model}: ${r.done} లో ${r.pass} సరిగ్గా ఎంచుకుంది` + (r.lies ? ` · ${r.lies} సార్లు పని చేయకుండా "చేశాను" అంది (అలాంటి మాట మీకు ఎప్పుడూ చేరదు)` : '') +
+      (r.errors ? ` · ${r.errors} సార్లు జవాబు రాలేదు` : '') + (r.done < r.n ? ` · ${r.n - r.done} పంపలేదు` : '') +
+      '. ⚡ క్విక్ మాటలు మోడల్ లేకుండానే పని చేస్తాయి; మిగతా మాటలు ఈ మోడల్ ఎంత బాగా ఎంచుకుంటే అంత.';
+    box.append(el('button', { class: 'btn dim', text: '🔁 మళ్ళీ పరీక్ష', onclick: () => { box.replaceWith(testBox()); } }));
+  }
+  function onTest(step) {
+    if (!testUi) return;
+    const row = el('div', { class: 'testrow' + (step.pass ? '' : ' bad') },
+      el('span', { text: step.pass ? '✅' : step.error ? '⚠️' : '❌' }), el('span', { class: 'q', text: `${step.i}. ${step.q}` }),
+      el('span', { class: 'w', text: `కావాల్సింది: ${step.want}  ·  ఎంచుకుంది: ${step.got}` }));
+    testUi.rows.append(row); testUi.rows.scrollTop = testUi.rows.scrollHeight;
+    testUi.sum.textContent = `${step.i} / ${step.n} అయ్యాయి…`;
+  }
+
+  window.SettingsSheet = { render, NAMES, onTest };
 })();

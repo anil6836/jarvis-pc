@@ -136,3 +136,19 @@ button { font: inherit; color: inherit; cursor: pointer; }
 @keyframes blink { 50% { opacity: .2; } }
 
 ::-webkit-scrollbar { width: 10px; } ::-webkit-scrollbar-thumb { background: rgba(73,217,255,.2); border-radius: 10px; }
+
+/* v1.0.3: ⚡ quick words, caught "done without doing", 🧪 model test */
+.msg.warn { border-color: rgba(255,184,77,.55); background: rgba(255,184,77,.07); }
+.msg .meta .quick { color: var(--teal); border: 1px solid rgba(47,243,208,.35); border-radius: 999px; padding: 0 7px; font-family: var(--te); }
+.qlist { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; margin: 8px 0 2px; font-size: 13px; }
+.qlist b { color: var(--text); font-weight: 600; white-space: nowrap; }
+.qlist span { color: var(--muted); line-height: 1.5; }
+.testbox { margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 10px; }
+.testbox .plan { font-size: 13px; color: var(--muted); line-height: 1.6; margin: 0 0 8px; }
+.testrows { display: flex; flex-direction: column; gap: 4px; max-height: 320px; overflow-y: auto; margin: 8px 0; }
+.testrow { display: grid; grid-template-columns: 22px 1fr; gap: 2px 8px; font-size: 13px; padding: 6px 8px; border-radius: 8px; background: rgba(4,11,20,.55); border: 1px solid transparent; }
+.testrow.bad { border-color: rgba(255,184,77,.4); }
+.testrow .q { color: var(--text); }
+.testrow .w { grid-column: 2; color: var(--muted); font-size: 12.5px; }
+.testsum { font-size: 14px; color: var(--cyan); margin-top: 6px; line-height: 1.6; }
+
