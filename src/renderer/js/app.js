@@ -7,7 +7,7 @@
   const V = window.Voice;
 
   let S = null, ST = null;
-  let busy = false, micReady = false, micErr = '', wakeState = 'off', speakId = 0, speakingText = '', update = null, linkSt = { status: 'none' };
+  let busy = false, turn = 0, micReady = false, micErr = '', wakeState = 'off', speakId = 0, speakingText = '', update = null, linkSt = { status: 'none' };
 
   const App = window.App = {
     settings: () => S,
@@ -26,7 +26,7 @@
     orb.set(!micReady && kind === 'idle' ? 'off' : orbState);
     $('status').textContent = kind === 'error' ? '⚠️ ఒక సమస్య' : STATUS[kind] ? STATUS[kind]() : '';
     $('substatus').textContent = sub != null ? sub : kind === 'idle' ? (micErr || 'లేదా 🎙️ నొక్కండి / Ctrl+Alt+J') : '';
-    $('btnStop').classList.toggle('hidden', !(kind === 'speak' || kind === 'listen'));
+    $('btnStop').classList.toggle('hidden', kind !== 'speak');   // while listening the 🎙️ button itself says ⏹ ఆపు
     $('btnMic').querySelector('span').textContent = kind === 'listen' ? '⏹ ఆపు' : '🎙️ మాట్లాడండి';
   }
 
@@ -72,7 +72,7 @@
     const time = new Date(at || Date.now()).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
     meta.append(el('span', (via === 'voice' ? '🎙️ ' : via === 'typed' ? '⌨️ ' : '') + time));
     if (role === 'assistant') {
-      const r = el('button', '🔁 మళ్ళీ వినిపించు'); r.onclick = () => say(text); meta.append(r);
+      const r = el('button', '🔁 మళ్ళీ వినిపించు'); r.onclick = () => { stopVoice(); say(text); }; meta.append(r);
     }
     m.append(meta); box.append(m); box.scrollTop = box.scrollHeight;
   }
@@ -91,32 +91,46 @@
 
   function applyWake() { if (micReady) V.setWake(S.wake.on, S.wake.level); chips(); }
 
+  // Each question is one "turn" with its own number. An older turn that was talked over can never
+  // clear the busy flag of the newer one.
   async function voiceTurn(force) {
     if (V.capturing()) { V.cancel(); return; }
     if (busy && !V.speaking() && !force) return;
-    V.stopSpeaking();
+    stopVoice();
+    const hadMic = micReady;
     if (!(await ensureMic())) { setStatus('error', micErr); return; }
-    busy = true; setStatus('listen'); V.beep(true);
+    if (!hadMic) applyWake();
+    const my = ++turn; busy = true; setStatus('listen'); V.beep(true);
     try {
       const r = await V.capture();
+      if (my !== turn) return;
       if (!r.wav) { setStatus('idle', r.reason === 'none' ? 'ఏమీ వినిపించలేదు. మళ్ళీ పిలవండి.' : null); return; }
       setStatus('hear');
       const h = await J.hear(r.wav.buffer);
+      if (my !== turn) return;
       if (!h.ok) { addMsg('error', h.error); setStatus('error', h.error); return; }
       if (!h.text) { setStatus('idle', 'మాటలు అర్థం కాలేదు. మళ్ళీ చెప్పండి.'); return; }
-      await askTurn(h.text, 'voice');
-    } finally { busy = false; }
+      await answer(h.text, 'voice', my);
+    } finally { if (my === turn) busy = false; }
   }
 
   async function askTurn(text, via) {
-    busy = true;
+    const my = ++turn; busy = true;
+    try { await answer(text, via, my); } finally { if (my === turn) busy = false; }
+  }
+
+  async function answer(text, via, my) {
     addMsg('user', text, via); setStatus('think');
-    try {
-      const a = await J.ask(text, via);
-      if (!a.ok) { addMsg('error', a.error); setStatus('error', a.error); return; }
-      addMsg('assistant', a.text);
-      if (via === 'voice' || S.speakTyped) await say(a.text); else setStatus('idle');
-    } finally { busy = false; }
+    const a = await J.ask(text, via);
+    if (my !== turn) { if (a.ok) addMsg('assistant', a.text); return; }   // he already moved on: show, don't speak
+    if (!a.ok) { addMsg('error', a.error); setStatus('error', a.error); return; }
+    addMsg('assistant', a.text);
+    if (via === 'voice' || S.speakTyped) await say(a.text); else setStatus('idle');
+  }
+
+  function stopVoice() {
+    if (speakId) J.stopSpeak(speakId);   // main stops fetching the rest of that answer's sound
+    V.stopSpeaking();
   }
 
   async function say(text, msgEl) {
@@ -138,7 +152,7 @@
     if (V.capturing()) return;
     if (V.speaking()) {
       if (/jarvis|జార్విస్/i.test(speakingText)) return;   // Jarvis's own voice saying the name
-      V.stopSpeaking();
+      stopVoice();
       J.log('info', 'wake while speaking → stopped, listening');
       voiceTurn(true); return;
     }
@@ -166,7 +180,7 @@
 
   // ---------- events ----------
   $('btnMic').onclick = () => voiceTurn();
-  $('btnStop').onclick = () => { V.stopSpeaking(); V.cancel(); setStatus('idle'); };
+  $('btnStop').onclick = () => { stopVoice(); V.cancel(); setStatus('idle'); };
   $('btnSettings').onclick = () => openSheet('settings');
   $('btnPair').onclick = () => openSheet('pair');
   $('sheetClose').onclick = closeSheet;
@@ -175,7 +189,7 @@
   $('askForm').onsubmit = (e) => {
     e.preventDefault();
     const q = $('q').value.trim(); if (!q || busy) return;
-    $('q').value = ''; V.stopSpeaking(); askTurn(q, 'typed');
+    $('q').value = ''; stopVoice(); askTurn(q, 'typed');
   };
 
   J.on(({ type, data }) => {

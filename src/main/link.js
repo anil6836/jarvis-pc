@@ -21,7 +21,7 @@ class Link {
     this.seen = new L.IdCache(200);
     this.st = Object.assign({ status: 'none', phoneName: '', pairedAt: 0, lastId: '' }, deps.state.read() || {});
     this.K = null; this.keys = null;
-    this.stopped = true; this.ctl = null; this.backoff = 2000; this.timer = null;
+    this.stopped = true; this.ctl = null; this.backoff = 2000; this.timer = null; this.wake = null; this.gen = 0;
   }
 
   // Loads the locked key (if any). Call once before start().
@@ -113,12 +113,17 @@ class Link {
   }
 
   // ---------- the stream ----------
-  start() { if (!this.keys) return; if (!this.stopped) return; this.stopped = false; this.loop(); }
-  stop() { this.stopped = true; if (this.ctl) { try { this.ctl.abort(); } catch { /* */ } } if (this.timer) clearTimeout(this.timer); }
-  restart() { this.stop(); setTimeout(() => this.start(), 50); }
+  start() { if (!this.keys) return; if (!this.stopped) return; this.stopped = false; this.loop(++this.gen); }
+  stop() {
+    this.stopped = true; this.gen++;               // any running loop sees a new number and ends
+    if (this.ctl) { try { this.ctl.abort(); } catch { /* */ } }
+    if (this.timer) clearTimeout(this.timer);
+    if (this.wake) { const w = this.wake; this.wake = null; w(); }   // finish a waiting pause at once
+  }
+  restart() { this.stop(); this.start(); }
 
-  async loop() {
-    while (!this.stopped && this.keys) {
+  async loop(gen) {
+    while (!this.stopped && this.keys && gen === this.gen) {
       const keys = this.keys;
       const since = this.st.lastId || '12h';
       const ctl = new AbortController(); this.ctl = ctl;
@@ -141,16 +146,16 @@ class Link {
             const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
             if (!line) continue;
             let ev; try { ev = JSON.parse(line); } catch { continue; }
-            if (this.keys !== keys) break;  // pairing changed meanwhile
+            if (this.keys !== keys || gen !== this.gen) break;  // pairing changed meanwhile
             await this.handle(ev);
           }
-          if (this.stopped || this.keys !== keys) break;
+          if (this.stopped || this.keys !== keys || gen !== this.gen) break;
         }
       } catch (e) {
-        if (!this.stopped) { this.d.log.warn(`link: stream ${e.name === 'AbortError' ? 'quiet too long' : e.message}; again in ${Math.round(this.backoff / 1000)} s`); this.d.emit('link-net', { up: false }); }
+        if (!this.stopped && gen === this.gen) { this.d.log.warn(`link: stream ${e.name === 'AbortError' ? 'quiet too long' : e.message}; again in ${Math.round(this.backoff / 1000)} s`); this.d.emit('link-net', { up: false }); }
       } finally { clearTimeout(stall); }
-      if (this.stopped) break;
-      await new Promise((res) => { this.timer = setTimeout(res, this.backoff); });
+      if (this.stopped || gen !== this.gen) break;
+      await new Promise((res) => { this.wake = res; this.timer = setTimeout(() => { this.wake = null; res(); }, this.backoff); });
       this.backoff = Math.min(this.backoff * 2, 60e3);
     }
   }

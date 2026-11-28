@@ -50,6 +50,7 @@ class Store {
     this.settingsFile = path.join(dataDir, 'settings.json');
     this.keysFile = path.join(dataDir, 'keys.json');
     this.settings = merge(DEFAULTS, readJson(this.settingsFile, {}));
+    this.queue = Promise.resolve();   // secret files are changed one at a time
   }
   get() { return clone(this.settings); }
   save(partial) {
@@ -59,7 +60,12 @@ class Store {
   }
   // ---- secrets ----
   lockedRead(file) { return readJson(file, {}); }
-  async setSecret(file, name, value) {
+  setSecret(file, name, value) {
+    const run = this.queue.then(() => this.writeSecret(file, name, value));
+    this.queue = run.catch(() => {});
+    return run;
+  }
+  async writeSecret(file, name, value) {
     const all = this.lockedRead(file);
     if (value == null || value === '') delete all[name];
     else {

@@ -68,15 +68,6 @@ function start() {
     if (!(await crypt.available())) log.error('Windows lock (safeStorage) not available: keys cannot be saved');
     chat = readJson(CHAT_FILE, []).slice(-60);
 
-    serveAppScheme();
-    lockDownSession();
-    createWindow();
-    createTray();
-    registerIpc();
-    applyLogin(store.get());
-
-    if (!globalShortcut.register(HOTKEY, () => { show(); send('listen-now', {}); })) log.warn(`hotkey ${HOTKEY} is taken by another app`);
-
     link = new Link({
       fetch: fetchFn,
       secret: { get: () => store.getSecret(path.join(DATA, 'link.key.json'), 'k'), set: (v) => store.setSecret(path.join(DATA, 'link.key.json'), 'k', v) },   // async
@@ -89,6 +80,16 @@ function start() {
       },
     });
     await link.init();
+
+    serveAppScheme();
+    lockDownSession();
+    createWindow();
+    createTray();
+    registerIpc();
+    applyLogin(store.get());
+
+    if (!globalShortcut.register(HOTKEY, () => { show(); send('listen-now', {}); })) log.warn(`hotkey ${HOTKEY} is taken by another app`);
+
     link.start();
 
     setTimeout(checkUpdate, 20e3);
@@ -282,6 +283,8 @@ function start() {
       }
     });
 
+    let stoppedUpTo = 0;   // answers with a number up to this were talked over
+    handle('speak:stop', (sid) => { stoppedUpTo = Math.max(stoppedUpTo, Number(sid) || 0); return true; });
     handle('speak', async (text, sid) => {
       const id = Number(sid) || 0;   // the window's own number for this answer, so clips land in the right queue
       const t0 = Date.now();
@@ -290,7 +293,8 @@ function start() {
         const clips = await ai.speak(aiCtx(), text, (clip, i) => {
           if (first) { first = false; log.info(`voice first sound in ${Date.now() - t0} ms`); }
           send('clip', { id, i, mime: clip.mime, data: clip.data });
-        });
+        }, () => id <= stoppedUpTo);
+        if (id <= stoppedUpTo) log.info('voice: talked over, rest not fetched');
         return { ok: true, id, n: clips.length };
       } catch (e) {
         log.warn('voice failed:', e.message);

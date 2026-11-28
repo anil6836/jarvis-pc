@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('jarvis', {
   ask: (text, via) => inv('ask', text, via),
   hear: (wav) => inv('hear', wav),
   speak: (text, id) => inv('speak', text, id),
+  stopSpeak: (id) => inv('speak:stop', id),
   history: () => inv('chat:history'),
   clearChat: () => inv('chat:clear'),
   link: {

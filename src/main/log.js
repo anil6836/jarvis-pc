@@ -6,7 +6,7 @@ const path = require('node:path');
 const KEEP_DAYS = 14;
 
 const PATTERNS = [
-  /sk-[A-Za-z0-9_\-]{12,}/g,                 // OpenAI / Anthropic style keys
+  /sk[-_][A-Za-z0-9_\-]{12,}/g,             // OpenAI / Anthropic (sk-) and Sarvam (sk_) style keys
   /AIza[0-9A-Za-z_\-]{20,}/g,                // Google keys
   /\b(api[-_ ]?key|key|token|password|secret|authorization|x-api-key|api-subscription-key)\b(\s*[:=]\s*)("?)[^\s",}]+/gi,
   /\bBearer\s+[A-Za-z0-9._\-]{8,}/gi,
@@ -15,7 +15,7 @@ const PATTERNS = [
 
 function redact(text) {
   let s = String(text);
-  s = s.replace(PATTERNS[0], 'sk-•••');
+  s = s.replace(PATTERNS[0], 'sk•••');
   s = s.replace(PATTERNS[1], 'AIza•••');
   s = s.replace(PATTERNS[2], (_, name, sep, q) => `${name}${sep}${q}•••`);
   s = s.replace(PATTERNS[3], 'Bearer •••');

@@ -9,7 +9,10 @@ const path = require('node:path');
 function dataDirFor(exePath, platform, appDataDir) {
   const P = platform === 'win32' ? path.win32 : path.posix;
   const exeDir = P.dirname(exePath);
-  if (P.basename(exeDir).toLowerCase() === 'app') return P.join(P.dirname(exeDir), 'data');
+  const name = P.basename(exeDir).toLowerCase();
+  if (name === 'app') return P.join(P.dirname(exeDir), 'data');
+  // safety: if an installer ever put it one level deeper (...\app\Jarvis PC\), keep the same data folder
+  if (name === 'jarvis pc' && P.basename(P.dirname(exeDir)).toLowerCase() === 'app') return P.join(P.dirname(P.dirname(exeDir)), 'data');
   return P.join(appDataDir, 'Jarvis PC');
 }
 

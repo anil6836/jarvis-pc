@@ -20,16 +20,18 @@ const fakeCrypt = { available: async () => true, encrypt: async (s) => Buffer.fr
 
 test('paths: data next to the app folder on D:', () => {
   assert.strictEqual(dataDirFor('D:\\Jarvis-App\\Jarvis-PC\\app\\Jarvis PC.exe', 'win32', 'C:\\Users\\a\\AppData\\Roaming'), 'D:\\Jarvis-App\\Jarvis-PC\\data');
+  assert.strictEqual(dataDirFor('D:\\Jarvis-App\\Jarvis-PC\\app\\Jarvis PC\\Jarvis PC.exe', 'win32', 'C:\\x'), 'D:\\Jarvis-App\\Jarvis-PC\\data', 'one level deeper keeps the same data');
   assert.strictEqual(dataDirFor('C:\\dev\\node_modules\\electron\\dist\\electron.exe', 'win32', 'C:\\Users\\a\\AppData\\Roaming'), 'C:\\Users\\a\\AppData\\Roaming\\Jarvis PC');
 });
 
 test('log: keys and the pairing QR are cut out', () => {
+  assert.ok(!redact('sarvam sk_live_ABCDEFGHIJKLMNOP').includes('ABCDEFGH'), 'Sarvam keys too');
   const s = redact('key=sk-proj-ABCDEFGHIJKLMNOP1234 AIzaSyA1234567890123456789012 Bearer abcdefghijkl x-api-key: secretvalue jarvispc:1:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8:PC');
   assert.ok(!/ABCDEFGHIJ|SyA123|abcdefghijkl|secretvalue|AAECAwQF/.test(s), s);
   const d = tmp(); const log = new Log(d, () => new Date(2026, 10, 28, 16, 0, 0));
   log.info('saved', 'sk-test-0123456789abcdef');
   const txt = fs.readFileSync(path.join(d, 'jarvis-2026-11-28.log'), 'utf8');
-  assert.ok(txt.includes('[info] saved sk-•••') && !txt.includes('0123456789abcdef'));
+  assert.ok(txt.includes('[info] saved sk•••') && !txt.includes('0123456789abcdef'));
 });
 
 test('store: settings merge keeps shape; keys locked and only yes/no comes out', async () => {
@@ -45,6 +47,8 @@ test('store: settings merge keeps shape; keys locked and only yes/no comes out',
   await assert.rejects(st.setKey('openai', 'has space in it'));
   await assert.rejects(st.setKey('nobody', 'sk-abcdefghijk'));
   await st.setKey('openai', ''); assert.strictEqual(st.keysHave().openai, false);
+  await Promise.all([st.setKey('gemini', 'AIza-one-123456789'), st.setKey('sarvam', 'sk_two_123456789'), st.setKey('venice', 'venice-three-1234')]);
+  const h = st.keysHave(); assert.ok(h.gemini && h.sarvam && h.venice, 'three saves at once: none lost');
   const noLock = new Store(tmp(), { ...fakeCrypt, available: async () => false });
   await assert.rejects(noLock.setKey('openai', 'sk-abcdefghijklmnop'), /not available/);
 });
@@ -106,6 +110,9 @@ test('brain: Gemini keeps the model parts (signatures) and answers', async () =>
   const f = fakeFetch([[/generativelanguage.*gemini-3-flash-preview:generateContent/, (_u, o) => {
     const b = JSON.parse(o.body); n++;
     assert.strictEqual(o.headers['x-goog-api-key'], 'AIzaTESTKEY');
+    const decl = b.tools[0].functionDeclarations;
+    assert.ok(!('parameters' in decl.find((d) => d.name === 'get_time')), 'no empty OBJECT parameters for Gemini');
+    assert.ok(decl.find((d) => d.name === 'get_weather').parameters.properties.place);
     if (n === 1) return { body: { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'get_time', args: {} }, thoughtSignature: 'SIG' }] } }] } };
     assert.strictEqual(b.contents[1].parts[0].thoughtSignature, 'SIG');
     assert.ok(b.contents[2].parts[0].functionResponse.response.result.weekday);
@@ -226,6 +233,36 @@ test('link: QR → phone hello → paired, ping → pong, replay dropped, bye fo
   assert.strictEqual(link.status().status, 'none'); assert.strictEqual(await st.getSecret(path.join(d, 'lk.json'), 'k'), '');
   const again = await new Link({ fetch: async () => ({ ok: false }), secret: { get: () => st.getSecret(path.join(d, 'lk.json'), 'k'), set: async () => {} }, state: { read: () => ({ status: 'paired', phoneName: 'x' }), write() {} }, log: { info() {}, warn() {} }, emit() {}, version: '1' }).init();
   assert.strictEqual(again.status().status, 'none', 'no key on disk → not paired');
+});
+
+test('voice: talking over stops fetching more pieces; a stalled answer times out', async () => {
+  let n = 0;
+  const f = fakeFetch([[/audio\/speech/, () => { n++; return { raw: 'MP3DATA' }; }]]);
+  let stop = false;
+  const clips = await ai.speak(ctxFor({ voice: { provider: 'openai', model: 'gpt-4o-mini-tts', voice: 'cedar' } }, { openai: 'k-12345678' }, f), 'అ. '.repeat(700), () => { stop = true; }, () => stop);
+  assert.strictEqual(clips.length, 1); assert.strictEqual(n, 1);
+  const old = ai.TIMEOUT.brain; ai.TIMEOUT.brain = 60;
+  const stall = async (_u, o) => ({ ok: true, status: 200, json: () => new Promise((_res, rej) => o.signal.addEventListener('abort', () => rej(Object.assign(new Error('aborted'), { name: 'AbortError' })))) });
+  try { await assert.rejects(ai.think(ctxFor({ brain: { provider: 'openai', model: 'm' } }, { openai: 'k-12345678' }, stall), [], 'x'), (e) => e.code === 'timeout'); }
+  finally { ai.TIMEOUT.brain = old; }
+});
+
+test('link: stop ends a waiting loop at once; restart never leaves two loops', async () => {
+  const d = tmp(); const st = new Store(d, fakeCrypt);
+  let gets = 0;
+  const link = new Link({
+    fetch: async (url, opts) => { if (opts && opts.method === 'POST') return mkRes({}); gets++; return { ok: false, status: 503 }; },
+    secret: { get: () => st.getSecret(path.join(d, 'lk.json'), 'k'), set: (v) => st.setSecret(path.join(d, 'lk.json'), 'k', v) },
+    state: { read: () => ({}), write() {} }, log: { info() {}, warn() {} }, emit() {}, version: '1',
+  });
+  await link.init(); await link.newPairing();          // starts a loop: 1st GET fails → waits 2 s
+  await new Promise((r) => setTimeout(r, 30));
+  link.restart(); link.restart();                       // old loops must end, only one new loop
+  await new Promise((r) => setTimeout(r, 30));
+  assert.strictEqual(gets, 3, 'one GET per (re)start, no extra loops');
+  link.stop();
+  await new Promise((r) => setTimeout(r, 2300));
+  assert.strictEqual(gets, 3, 'after stop nothing runs again');
 });
 
 test('update: only a note when newer', () => {

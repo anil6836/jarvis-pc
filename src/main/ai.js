@@ -14,26 +14,28 @@ const MAX_TOOL_ROUNDS = 4;
 const HISTORY_TURNS = 12;
 
 // ---------- HTTP helpers ----------
-async function call(fetchFn, url, opts, ms, provider) {
+// One request with a time limit that also covers reading the answer. as: 'json' (default) | 'buffer'.
+async function call(fetchFn, url, opts, ms, provider, as) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), ms);
-  let r;
   try {
-    r = await fetchFn(url, { ...opts, signal: ctl.signal });
+    const r = await fetchFn(url, { ...opts, signal: ctl.signal });
+    if (!r.ok) {
+      let detail = '';
+      try { const t = await r.text(); detail = errText(t); } catch { /* ignore */ }
+      const code = r.status === 401 || r.status === 403 ? 'key' : r.status === 404 ? 'model' : r.status === 429 ? 'limit'
+        : r.status === 402 ? 'credits' : r.status >= 500 ? 'server' : 'request';
+      throw new AiError(code, `${provider} HTTP ${r.status}: ${detail}`.slice(0, 300), r.status);
+    }
+    if (as === 'buffer') return Buffer.from(await r.arrayBuffer());
+    try { return await r.json(); } catch (e) { if (e && e.name === 'AbortError') throw e; throw new AiError('empty', `${provider}: answer was not JSON`); }
   } catch (e) {
-    clearTimeout(timer);
+    if (e instanceof AiError) throw e;
     if (e && e.name === 'AbortError') throw new AiError('timeout', `${provider}: no answer in ${Math.round(ms / 1000)} s`);
     throw new AiError('network', `${provider}: ${String(e && e.message || e).slice(0, 160)}`);
+  } finally {
+    clearTimeout(timer);
   }
-  clearTimeout(timer);
-  if (!r.ok) {
-    let detail = '';
-    try { const t = await r.text(); detail = errText(t); } catch { /* ignore */ }
-    const code = r.status === 401 || r.status === 403 ? 'key' : r.status === 404 ? 'model' : r.status === 429 ? 'limit'
-      : r.status === 402 ? 'credits' : r.status >= 500 ? 'server' : 'request';
-    throw new AiError(code, `${provider} HTTP ${r.status}: ${detail}`.slice(0, 300), r.status);
-  }
-  return r;
 }
 
 function errText(t) {
@@ -112,9 +114,9 @@ async function thinkOpenAI(ctx, provider, model, key, sys, past, q, runTool) {
     const body = { model, messages };
     if (withTools) body.tools = toolDefs;
     if (provider === 'venice') body.venice_parameters = { include_venice_system_prompt: false };
-    let r;
+    let j;
     try {
-      r = await call(ctx.fetch, `${OPENAI_URL[provider]}/chat/completions`,
+      j = await call(ctx.fetch, `${OPENAI_URL[provider]}/chat/completions`,
         { method: 'POST', headers: jsonHeaders({ Authorization: `Bearer ${key}` }), body: JSON.stringify(body) }, TIMEOUT.brain, provider);
     } catch (e) {
       // Same model, same company, just without tools (some models can't take tools). Logged, never silent.
@@ -124,7 +126,6 @@ async function thinkOpenAI(ctx, provider, model, key, sys, past, q, runTool) {
       }
       throw e;
     }
-    const j = await r.json();
     const m = j.choices && j.choices[0] && j.choices[0].message;
     if (!m) throw new AiError('empty', `${provider}: empty answer`);
     const calls = m.tool_calls || [];
@@ -140,15 +141,17 @@ async function thinkOpenAI(ctx, provider, model, key, sys, past, q, runTool) {
   return '';
 }
 
+// Gemini has refused empty OBJECT parameters before: tools without inputs are sent without "parameters".
+const GEMINI_DECLS = tools.DECLS.map((d) => (Object.keys((d.parameters && d.parameters.properties) || {}).length ? d : { name: d.name, description: d.description }));
+
 async function thinkGemini(ctx, model, key, sys, past, q, runTool) {
   const contents = [];
   for (const h of past) contents.push({ role: h.role === 'assistant' ? 'model' : 'user', parts: [{ text: h.text }] });
   contents.push({ role: 'user', parts: [{ text: q }] });
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel(model))}:generateContent`;
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
-    const body = { systemInstruction: { parts: [{ text: sys }] }, contents, tools: [{ functionDeclarations: tools.DECLS }] };
-    const r = await call(ctx.fetch, url, { method: 'POST', headers: jsonHeaders({ 'x-goog-api-key': key }), body: JSON.stringify(body) }, TIMEOUT.brain, 'gemini');
-    const j = await r.json();
+    const body = { systemInstruction: { parts: [{ text: sys }] }, contents, tools: [{ functionDeclarations: GEMINI_DECLS }] };
+    const j = await call(ctx.fetch, url, { method: 'POST', headers: jsonHeaders({ 'x-goog-api-key': key }), body: JSON.stringify(body) }, TIMEOUT.brain, 'gemini');
     const cand = j.candidates && j.candidates[0];
     const parts = (cand && cand.content && cand.content.parts) || [];
     const fcs = parts.filter((p) => p.functionCall);
@@ -175,10 +178,9 @@ async function thinkAnthropic(ctx, model, key, sys, past, q, runTool) {
   const toolDefs = tools.DECLS.map((d) => ({ name: d.name, description: d.description, input_schema: d.parameters }));
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
     const body = { model, max_tokens: 1024, system: sys, messages, tools: toolDefs };
-    const r = await call(ctx.fetch, 'https://api.anthropic.com/v1/messages', {
+    const j = await call(ctx.fetch, 'https://api.anthropic.com/v1/messages', {
       method: 'POST', headers: jsonHeaders({ 'x-api-key': key, 'anthropic-version': '2023-06-01' }), body: JSON.stringify(body),
     }, TIMEOUT.brain, 'anthropic');
-    const j = await r.json();
     const content = j.content || [];
     const uses = content.filter((c) => c.type === 'tool_use');
     const text = content.filter((c) => c.type === 'text').map((c) => c.text).join('');
@@ -202,9 +204,8 @@ async function hear(ctx, wav) {
   if (!key) throw new AiError('nokey', `no ${provider} key`);
   if (provider === 'openai') {
     const mp = multipart({ model, language: 'te', response_format: 'json' }, { field: 'file', name: 'jarvis.wav', type: 'audio/wav', data: wav });
-    const r = await call(ctx.fetch, 'https://api.openai.com/v1/audio/transcriptions',
+    const j = await call(ctx.fetch, 'https://api.openai.com/v1/audio/transcriptions',
       { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': mp.type }, body: mp.body }, TIMEOUT.ears, 'openai');
-    const j = await r.json();
     return String(j.text || '').trim();
   }
   if (provider === 'gemini') {
@@ -215,8 +216,7 @@ async function hear(ctx, wav) {
         { text: 'Write down exactly what is said in this audio, in the language spoken (Telugu in Telugu script; English words may stay in English). Output only the words, nothing else. If nothing is said, output nothing.' },
       ] }],
     };
-    const r = await call(ctx.fetch, url, { method: 'POST', headers: jsonHeaders({ 'x-goog-api-key': key }), body: JSON.stringify(body) }, TIMEOUT.ears, 'gemini');
-    const j = await r.json();
+    const j = await call(ctx.fetch, url, { method: 'POST', headers: jsonHeaders({ 'x-goog-api-key': key }), body: JSON.stringify(body) }, TIMEOUT.ears, 'gemini');
     const parts = (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
     return parts.filter((p) => typeof p.text === 'string' && !p.thought).map((p) => p.text).join('').trim();
   }
@@ -224,9 +224,8 @@ async function hear(ctx, wav) {
     const fields = { model, language_code: 'te-IN' };
     if (/^saaras:v3/.test(model)) fields.mode = 'transcribe';
     const mp = multipart(fields, { field: 'file', name: 'jarvis.wav', type: 'audio/wav', data: wav });
-    const r = await call(ctx.fetch, 'https://api.sarvam.ai/speech-to-text',
+    const j = await call(ctx.fetch, 'https://api.sarvam.ai/speech-to-text',
       { method: 'POST', headers: { 'api-subscription-key': key, 'Content-Type': mp.type }, body: mp.body }, TIMEOUT.ears, 'sarvam');
-    const j = await r.json();
     return String(j.transcript || '').trim();
   }
   throw new AiError('setup', `ears provider ${provider} is not supported`);
@@ -272,7 +271,8 @@ function pcmToWav(pcm, rate, channels = 1) {
 }
 
 // Returns [{mime, data: Buffer}] in order. Empty list when the voice is set to "none".
-async function speak(ctx, text, onPiece) {
+// stopped(): true when he talked over Jarvis — no more pieces are fetched (no paying for unheard sound).
+async function speak(ctx, text, onPiece, stopped) {
   const { provider, model, voice } = ctx.settings.voice;
   const say = speakable(text);
   if (!provider || provider === 'none' || !say) return [];
@@ -284,23 +284,24 @@ async function speak(ctx, text, onPiece) {
   const push = (clip) => { out.push(clip); if (onPiece) onPiece(clip, out.length - 1); };
   if (provider === 'openai') {
     for (const p of pieces(say, 900)) {
+      if (stopped && stopped()) break;
       const body = { model, voice, input: p, response_format: 'mp3' };
       if (/^gpt-4o/.test(model)) body.instructions = 'Speak Telugu naturally, clear and calm, like a friendly male assistant. Not like a phone call.';
-      const r = await call(ctx.fetch, 'https://api.openai.com/v1/audio/speech',
-        { method: 'POST', headers: jsonHeaders({ Authorization: `Bearer ${key}` }), body: JSON.stringify(body) }, TIMEOUT.voice, 'openai');
-      push({ mime: 'audio/mpeg', data: Buffer.from(await r.arrayBuffer()) });
+      const audio = await call(ctx.fetch, 'https://api.openai.com/v1/audio/speech',
+        { method: 'POST', headers: jsonHeaders({ Authorization: `Bearer ${key}` }), body: JSON.stringify(body) }, TIMEOUT.voice, 'openai', 'buffer');
+      push({ mime: 'audio/mpeg', data: audio });
     }
     return out;
   }
   if (provider === 'gemini') {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel(model))}:generateContent`;
     for (const p of pieces(say, 600)) {
+      if (stopped && stopped()) break;
       const body = {
         contents: [{ role: 'user', parts: [{ text: p }] }],
         generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } },
       };
-      const r = await call(ctx.fetch, url, { method: 'POST', headers: jsonHeaders({ 'x-goog-api-key': key }), body: JSON.stringify(body) }, TIMEOUT.voice, 'gemini');
-      const j = await r.json();
+      const j = await call(ctx.fetch, url, { method: 'POST', headers: jsonHeaders({ 'x-goog-api-key': key }), body: JSON.stringify(body) }, TIMEOUT.voice, 'gemini');
       const part = ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || []).find((x) => x.inlineData);
       if (!part) throw new AiError('empty', 'gemini: no sound came back');
       const m = /rate=(\d+)/.exec(part.inlineData.mimeType || '');
@@ -310,10 +311,10 @@ async function speak(ctx, text, onPiece) {
   }
   if (provider === 'sarvam') {
     for (const p of pieces(say, 450)) {
+      if (stopped && stopped()) break;
       const body = { text: p, target_language_code: 'te-IN', speaker: voice, model, speech_sample_rate: 24000 };
-      const r = await call(ctx.fetch, 'https://api.sarvam.ai/text-to-speech',
+      const j = await call(ctx.fetch, 'https://api.sarvam.ai/text-to-speech',
         { method: 'POST', headers: jsonHeaders({ 'api-subscription-key': key }), body: JSON.stringify(body) }, TIMEOUT.voice, 'sarvam');
-      const j = await r.json();
       const b64 = j.audios && j.audios[0];
       if (!b64) throw new AiError('empty', 'sarvam: no sound came back');
       push({ mime: 'audio/wav', data: Buffer.from(b64, 'base64') });
@@ -330,8 +331,7 @@ async function listModels(ctx, provider, kind) {
   if (!key) throw new AiError('nokey', `no ${provider} key`);
   let ids = [];
   if (provider === 'openai' || provider === 'venice') {
-    const r = await call(ctx.fetch, `${OPENAI_URL[provider]}/models`, { headers: { Authorization: `Bearer ${key}` } }, TIMEOUT.list, provider);
-    const j = await r.json();
+    const j = await call(ctx.fetch, `${OPENAI_URL[provider]}/models`, { headers: { Authorization: `Bearer ${key}` } }, TIMEOUT.list, provider);
     ids = (j.data || []).map((m) => m.id);
     if (provider === 'openai') {
       if (kind === 'ears') ids = ids.filter((i) => /transcribe|whisper/.test(i));
@@ -339,15 +339,13 @@ async function listModels(ctx, provider, kind) {
       else ids = ids.filter((i) => /^(gpt|o\d|chatgpt)/.test(i) && !/transcribe|tts|audio|realtime|image|search|embedding/.test(i));
     }
   } else if (provider === 'gemini') {
-    const r = await call(ctx.fetch, 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000', { headers: { 'x-goog-api-key': key } }, TIMEOUT.list, 'gemini');
-    const j = await r.json();
+    const j = await call(ctx.fetch, 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000', { headers: { 'x-goog-api-key': key } }, TIMEOUT.list, 'gemini');
     const ms = (j.models || []).filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'));
     ids = ms.map((m) => geminiModel(m.name));
     if (kind === 'voice') ids = ids.filter((i) => /tts/.test(i));
     else ids = ids.filter((i) => !/tts|embedding|image|imagen|veo|aqa/.test(i));
   } else if (provider === 'anthropic') {
-    const r = await call(ctx.fetch, 'https://api.anthropic.com/v1/models?limit=100', { headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' } }, TIMEOUT.list, 'anthropic');
-    const j = await r.json();
+    const j = await call(ctx.fetch, 'https://api.anthropic.com/v1/models?limit=100', { headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' } }, TIMEOUT.list, 'anthropic');
     ids = (j.data || []).map((m) => m.id);
   }
   return Array.from(new Set(ids)).sort();
@@ -377,6 +375,6 @@ function teError(e, what) {
 }
 
 module.exports = {
-  AiError, think, hear, speak, listModels, voicesFor, teError, speakable, pieces, pcmToWav, multipart, systemPrompt,
+  TIMEOUT, AiError, think, hear, speak, listModels, voicesFor, teError, speakable, pieces, pcmToWav, multipart, systemPrompt,
   OPENAI_VOICES, GEMINI_VOICES, SARVAM_TTS, SARVAM_STT, SARVAM_VOICES,
 };
