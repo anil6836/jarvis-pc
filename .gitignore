@@ -1,0 +1,6 @@
+node_modules/
+dist/
+build/models/
+_m/
+*.log
+.DS_Store

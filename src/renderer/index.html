@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="te">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' blob: 'wasm-unsafe-eval' 'unsafe-eval'; worker-src 'self' blob:; connect-src 'self' app: data:; img-src 'self' data: blob:; media-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:">
+<title>Jarvis PC</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="brand-dot"></span>J.A.R.V.I.S <b>PC</b></div>
+  <div class="chips">
+    <span id="chipWake" class="chip">…</span>
+    <span id="chipLink" class="chip">📱 …</span>
+  </div>
+  <div class="actions">
+    <button id="btnPair" class="icon" title="ఫోన్‌తో జత">📱</button>
+    <button id="btnSettings" class="icon" title="Settings">⚙️</button>
+    <span id="clock" class="clock"></span>
+  </div>
+</header>
+
+<main class="hud">
+  <section class="left">
+    <div class="orb-wrap">
+      <canvas id="orb"></canvas>
+      <div class="ring-label tl">VOICE&nbsp;CORE</div>
+      <div class="ring-label br" id="lvlLabel">MIC 00</div>
+    </div>
+    <div id="status" class="status">…</div>
+    <div id="substatus" class="substatus"></div>
+    <button id="btnMic" class="mic"><span>🎙️ మాట్లాడండి</span><kbd>Ctrl+Alt+J</kbd></button>
+    <button id="btnStop" class="ghost hidden">⏹ ఆపు</button>
+  </section>
+
+  <section class="right">
+    <div id="banner" class="banner hidden"></div>
+    <div id="chat" class="chat" aria-live="polite"></div>
+    <form id="askForm" class="askbar" autocomplete="off">
+      <input id="q" placeholder="ఇక్కడ టైప్ చేయండి… (Enter)" maxlength="4000">
+      <button type="submit" title="పంపు">➤</button>
+    </form>
+  </section>
+</main>
+
+<div id="sheet" class="sheet hidden" role="dialog" aria-modal="true">
+  <div class="sheet-card">
+    <div class="sheet-head"><h2 id="sheetTitle"></h2><button id="sheetClose" class="icon" title="మూసేయి">✕</button></div>
+    <div id="sheetBody" class="sheet-body"></div>
+  </div>
+</div>
+
+<script src="js/sound.js"></script>
+<script src="js/orb.js"></script>
+<script src="js/voice.js"></script>
+<script src="vendor/qrcode.js"></script>
+<script src="js/settings.js"></script>
+<script src="js/pair.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

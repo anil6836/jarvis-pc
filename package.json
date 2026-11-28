@@ -1,0 +1,79 @@
+{
+  "name": "jarvis-pc",
+  "productName": "Jarvis PC",
+  "version": "1.0.0",
+  "description": "Jarvis for Anil's Windows laptop (Telugu voice assistant).",
+  "main": "src/main/main.js",
+  "author": {
+    "name": "Anil"
+  },
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test \"test/*.test.js\"",
+    "dist": "electron-builder --win nsis --x64 --publish never"
+  },
+  "dependencies": {
+    "vosk-browser": "0.0.8"
+  },
+  "devDependencies": {
+    "electron": "45.3.3",
+    "electron-builder": "26.0.20"
+  },
+  "build": {
+    "appId": "com.anil.jarvis.pc",
+    "productName": "Jarvis PC",
+    "copyright": "Anil",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "build/models",
+        "to": "models",
+        "filter": [
+          "*.tar.gz"
+        ]
+      },
+      {
+        "from": "NOTICE.txt",
+        "to": "NOTICE.txt"
+      }
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "requestedExecutionLevel": "asInvoker"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false,
+      "allowToChangeInstallationDirectory": true,
+      "include": "build/installer.nsh",
+      "artifactName": "Jarvis-PC-Setup.${ext}",
+      "shortcutName": "Jarvis PC",
+      "uninstallDisplayName": "Jarvis PC",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "deleteAppDataOnUninstall": false,
+      "runAfterFinish": true,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico"
+    }
+  }
+}

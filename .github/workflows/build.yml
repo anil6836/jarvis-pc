@@ -1,0 +1,126 @@
+name: Build Jarvis PC
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-jarvis-pc
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Version
+        shell: bash
+        run: |
+          V="1.0.${GITHUB_RUN_NUMBER}"
+          echo "V=$V" >> "$GITHUB_ENV"
+          npm pkg set version="$V"
+          echo "Building Jarvis PC v$V"
+
+      - name: Install
+        run: npm install --no-audit --no-fund
+
+      - name: Desk tests
+        run: npm test
+
+      - name: Wake-word model (Vosk small English, Apache-2.0)
+        shell: bash
+        env:
+          MODEL_SHA: ""   # pinned after the first build prints it
+        run: |
+          set -euo pipefail
+          mkdir -p build/models _m
+          curl -fsSL --retry 3 -o _m/m.zip https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
+          echo "model zip sha256: $(sha256sum _m/m.zip | cut -d' ' -f1)"
+          if [ -n "$MODEL_SHA" ]; then echo "$MODEL_SHA  _m/m.zip" | sha256sum -c -; fi
+          cd _m
+          unzip -q m.zip
+          M=vosk-model-small-en-us-0.15
+          test -f "$M/am/final.mdl"
+          # the small model keeps its word list inside graph/Gr.fst (length-prefixed): make sure "jarvis" is a word
+          python -c "import sys; d=open(sys.argv[1],'rb').read(); sys.exit(0 if b'\x06\x00\x00\x00jarvis' in d else 1)" "$M/graph/Gr.fst" \
+            || { echo "the word 'jarvis' is not in this model"; exit 1; }
+          echo "'jarvis' is in the model's word list"
+          find "$M" -name '._*' -delete
+          tar -czf ../build/models/vosk-small-en.tar.gz "$M"
+          ls -la ../build/models
+
+      - name: Signing key (made once, then kept locked in sign/)
+        shell: pwsh
+        env:
+          KEY_PASS: ${{ secrets.JARVIS_PC_KEY_PASS }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:KEY_PASS) { throw 'The JARVIS_PC_KEY_PASS secret is missing (GitHub -> Settings -> Secrets and variables -> Actions).' }
+          $pfx = 'sign/jarvis-pc-sign.pfx'
+          $pw = ConvertTo-SecureString $env:KEY_PASS -AsPlainText -Force
+          if (-not (Test-Path $pfx)) {
+            $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Jarvis PC (Anil)' -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 -KeyExportPolicy Exportable -NotAfter (Get-Date).AddYears(15) -CertStoreLocation 'Cert:\CurrentUser\My'
+            Export-PfxCertificate -Cert $cert -FilePath $pfx -Password $pw -CryptoAlgorithmOption AES256_SHA256 | Out-Null
+            Export-Certificate -Cert $cert -FilePath 'sign/jarvis-pc-sign.cer' | Out-Null
+            [IO.File]::WriteAllText((Join-Path $PWD 'sign/thumbprint.txt'), $cert.Thumbprint)
+            Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
+            git config user.name 'jarvis-pc-ci'
+            git config user.email 'jarvis-pc-ci@users.noreply.github.com'
+            git add sign/jarvis-pc-sign.pfx sign/jarvis-pc-sign.cer sign/thumbprint.txt
+            git commit -m 'Jarvis PC signing key, locked with the JARVIS_PC_KEY_PASS secret [skip ci]'
+            git push origin HEAD:main
+            Write-Host 'A NEW signing key was made and saved (locked) in sign/.'
+          }
+          $data = Get-PfxData -FilePath $pfx -Password $pw   # stops here if the secret does not open the key
+          $tp = $data.EndEntityCertificates[0].Thumbprint
+          $want = (Get-Content 'sign/thumbprint.txt' -Raw).Trim()
+          if ($tp -ne $want) { throw "The locked key does not match sign/thumbprint.txt" }
+          "CSC_LINK=$((Resolve-Path $pfx).Path)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          Write-Host "Signing certificate thumbprint (public): $tp"
+
+      - name: Build the signed installer
+        env:
+          CSC_KEY_PASSWORD: ${{ secrets.JARVIS_PC_KEY_PASS }}
+        run: npx electron-builder --win nsis --x64 --publish never
+
+      - name: Check our signature
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $want = (Get-Content 'sign/thumbprint.txt' -Raw).Trim()
+          foreach ($f in @('dist/Jarvis-PC-Setup.exe', 'dist/win-unpacked/Jarvis PC.exe')) {
+            $s = Get-AuthenticodeSignature $f
+            if (-not $s.SignerCertificate) { throw "$f is not signed" }
+            if ($s.SignerCertificate.Thumbprint -ne $want) { throw "$f is signed by another key" }
+            Write-Host "$f : signed by $want (Windows status: $($s.Status) - our own key, not a bought one)"
+          }
+          if (-not (Test-Path 'dist/win-unpacked/resources/models/vosk-small-en.tar.gz')) { throw 'wake-word model missing in the app' }
+          if (-not (Test-Path 'dist/win-unpacked/resources/app.asar')) { throw 'app.asar missing' }
+          $h = (Get-FileHash 'dist/Jarvis-PC-Setup.exe' -Algorithm SHA256).Hash.ToLower()
+          "$h  Jarvis-PC-Setup.exe" | Out-File -Encoding ascii 'dist/Jarvis-PC-Setup.exe.sha256'
+          Copy-Item 'sign/jarvis-pc-sign.cer' 'dist/Jarvis-PC-signing-cert.cer'
+          Write-Host "Jarvis-PC-Setup.exe sha256 $h ($([math]::Round((Get-Item 'dist/Jarvis-PC-Setup.exe').Length / 1MB, 1)) MB)"
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.V }}
+          name: Jarvis PC v${{ env.V }}
+          body: |
+            Jarvis PC v${{ env.V }}. Install it yourself (Jarvis PC never updates by itself).
+            Signed with our own key; its public thumbprint is in sign/thumbprint.txt. Windows may still show
+            "Windows protected your PC" -> More info -> Run anyway.
+          files: |
+            dist/Jarvis-PC-Setup.exe
+            dist/Jarvis-PC-Setup.exe.sha256
+            dist/Jarvis-PC-signing-cert.cer

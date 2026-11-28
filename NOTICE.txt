@@ -1,0 +1,7 @@
+Jarvis PC uses:
+- Electron (MIT) — https://www.electronjs.org
+- vosk-browser (Apache-2.0) — https://github.com/ccoreilly/vosk-browser
+- Vosk model "vosk-model-small-en-us-0.15" (Apache-2.0), Alpha Cephei — https://alphacephei.com/vosk/models
+  used only to hear the single word "Jarvis", offline, on this computer.
+- QR Code Generator for JavaScript (MIT), Kazuhiko Arase — https://github.com/kazuhikoarase/qrcode-generator
+- Weather from Open-Meteo (https://open-meteo.com), CC BY 4.0.

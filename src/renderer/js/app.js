@@ -1,0 +1,208 @@
+// Jarvis PC window: wiring of the orb, the "Jarvis" ear, talk, typing, chat and the sheets.
+(function () {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const J = window.jarvis;
+  const orb = new window.Orb($('orb'));
+  const V = window.Voice;
+
+  let S = null, ST = null;
+  let busy = false, micReady = false, micErr = '', wakeState = 'off', speakId = 0, speakingText = '', update = null, linkSt = { status: 'none' };
+
+  const App = window.App = {
+    settings: () => S,
+    applySettings(ns) { S = ns; applyWake(); banner(); },
+    async refresh() { ST = await J.state(); S = ST.settings; banner(); },
+    reloadChat, testVoice,
+  };
+
+  // ---------- status line ----------
+  const STATUS = {
+    idle: () => (S && S.wake.on && wakeState === 'ready' ? '"Jarvis" అనండి' : '🎙️ నొక్కి మాట్లాడండి'),
+    listen: () => 'వింటున్నాను…', hear: () => 'అర్థం చేసుకుంటున్నాను…', think: () => 'ఆలోచిస్తున్నాను…', speak: () => 'చెబుతున్నాను…',
+  };
+  function setStatus(kind, sub) {
+    const orbState = { idle: 'idle', listen: 'listen', hear: 'think', think: 'think', speak: 'speak', error: 'error' }[kind] || 'idle';
+    orb.set(!micReady && kind === 'idle' ? 'off' : orbState);
+    $('status').textContent = kind === 'error' ? '⚠️ ఒక సమస్య' : STATUS[kind] ? STATUS[kind]() : '';
+    $('substatus').textContent = sub != null ? sub : kind === 'idle' ? (micErr || 'లేదా 🎙️ నొక్కండి / Ctrl+Alt+J') : '';
+    $('btnStop').classList.toggle('hidden', !(kind === 'speak' || kind === 'listen'));
+    $('btnMic').querySelector('span').textContent = kind === 'listen' ? '⏹ ఆపు' : '🎙️ మాట్లాడండి';
+  }
+
+  function chips() {
+    const w = $('chipWake');
+    const t = !micReady ? ['⚠️ మైక్ లేదు', 'warn'] : !S.wake.on ? ['⚪ "Jarvis" పిలుపు ఆఫ్', ''] : wakeState === 'ready' ? ['🟢 "Jarvis" వింటోంది', 'ok']
+      : wakeState === 'loading' ? ['⏳ "Jarvis" పదం సిద్ధమవుతోంది', ''] : ['⚠️ "Jarvis" పిలుపు పని చేయడం లేదు', 'warn'];
+    w.textContent = t[0]; w.className = 'chip ' + t[1];
+    const l = $('chipLink');
+    const u = linkSt.status === 'paired' ? [`📱 ${linkSt.phoneName || 'ఫోన్'} ✓`, 'ok'] : linkSt.status === 'waiting' ? ['📱 ఫోన్ కోసం ఎదురుచూపు', ''] : ['📱 ఫోన్ జత లేదు', ''];
+    l.textContent = u[0]; l.className = 'chip ' + u[1];
+  }
+
+  // ---------- setup checklist / update note ----------
+  function banner() {
+    if (!S || !ST) return;
+    const b = $('banner'); b.textContent = '';
+    const k = ST.keys || {};
+    const need = [];
+    if (!S.brain.provider || !S.brain.model || !k[S.brain.provider]) need.push('🧠 మెదడు: కంపెనీ + దాని key + మోడల్');
+    if (!S.ears.provider || !S.ears.model || !k[S.ears.provider]) need.push('👂 వినడం: కంపెనీ + key + మోడల్ (మాట్లాడి అడగడానికి)');
+    if (S.voice.provider && (!S.voice.model || !S.voice.voice || !k[S.voice.provider])) need.push('🔊 గొంతు: మోడల్ + గొంతు + key');
+    if (!S.city) need.push('🌦️ నా ఊరు (వాతావరణం కోసం)');
+    if (need.length) {
+      b.className = 'banner';
+      b.append(el('b', '⚙️ మొదట Settings లో ఇవి పెట్టండి:'));
+      for (const n of need) b.append(el('div', '• ' + n));
+      const btn = el('button', '⚙️ Settings తెరువు'); btn.className = 'btn'; btn.onclick = () => openSheet('settings'); b.append(btn);
+    } else if (update && update.isNew) {
+      b.className = 'banner info';
+      b.append(el('b', `⬆️ కొత్త వెర్షన్ v${update.latest} వచ్చింది`), el('div', 'ఇది మీరే install చేయాలి — Jarvis PC ఏదీ తనంతట తాను డౌన్‌లోడ్ చేయదు.'));
+      const btn = el('button', 'పేజీ తెరువు'); btn.className = 'btn'; btn.onclick = () => J.open('release'); b.append(btn);
+    } else { b.className = 'banner hidden'; }
+  }
+  function el(tag, text) { const e = document.createElement(tag); if (text != null) e.textContent = text; return e; }
+
+  // ---------- chat ----------
+  function addMsg(role, text, via, at) {
+    const box = $('chat');
+    const m = document.createElement('div'); m.className = 'msg ' + role;
+    m.append(document.createTextNode(text));
+    const meta = document.createElement('div'); meta.className = 'meta';
+    const time = new Date(at || Date.now()).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+    meta.append(el('span', (via === 'voice' ? '🎙️ ' : via === 'typed' ? '⌨️ ' : '') + time));
+    if (role === 'assistant') {
+      const r = el('button', '🔁 మళ్ళీ వినిపించు'); r.onclick = () => say(text); meta.append(r);
+    }
+    m.append(meta); box.append(m); box.scrollTop = box.scrollHeight;
+  }
+  async function reloadChat() {
+    $('chat').textContent = '';
+    for (const c of await J.history()) addMsg(c.role, c.text, c.via, c.at);
+  }
+
+  // ---------- talking ----------
+  async function ensureMic() {
+    if (micReady) return true;
+    try { await V.startMic(); micReady = true; micErr = ''; }
+    catch (e) { micReady = false; micErr = V.micError(e); J.log('warn', 'mic: ' + (e && e.name) + ' ' + (e && e.message)); }
+    chips(); return micReady;
+  }
+
+  function applyWake() { if (micReady) V.setWake(S.wake.on, S.wake.level); chips(); }
+
+  async function voiceTurn(force) {
+    if (V.capturing()) { V.cancel(); return; }
+    if (busy && !V.speaking() && !force) return;
+    V.stopSpeaking();
+    if (!(await ensureMic())) { setStatus('error', micErr); return; }
+    busy = true; setStatus('listen'); V.beep(true);
+    try {
+      const r = await V.capture();
+      if (!r.wav) { setStatus('idle', r.reason === 'none' ? 'ఏమీ వినిపించలేదు. మళ్ళీ పిలవండి.' : null); return; }
+      setStatus('hear');
+      const h = await J.hear(r.wav.buffer);
+      if (!h.ok) { addMsg('error', h.error); setStatus('error', h.error); return; }
+      if (!h.text) { setStatus('idle', 'మాటలు అర్థం కాలేదు. మళ్ళీ చెప్పండి.'); return; }
+      await askTurn(h.text, 'voice');
+    } finally { busy = false; }
+  }
+
+  async function askTurn(text, via) {
+    busy = true;
+    addMsg('user', text, via); setStatus('think');
+    try {
+      const a = await J.ask(text, via);
+      if (!a.ok) { addMsg('error', a.error); setStatus('error', a.error); return; }
+      addMsg('assistant', a.text);
+      if (via === 'voice' || S.speakTyped) await say(a.text); else setStatus('idle');
+    } finally { busy = false; }
+  }
+
+  async function say(text, msgEl) {
+    if (!S.voice.provider) { setStatus('idle'); if (msgEl) { msgEl.className = 'msgline err'; msgEl.textContent = 'గొంతు "వద్దు" అని ఉంది'; } return; }
+    const id = ++speakId; speakingText = text;
+    V.beginSpeech(id);
+    const r = await J.speak(text, id);
+    if (!r.ok) {
+      if (msgEl) { msgEl.className = 'msgline err'; msgEl.textContent = r.error; } else addMsg('error', r.error);
+      setStatus('idle'); return;
+    }
+    if (msgEl) { msgEl.className = 'msgline ok'; msgEl.textContent = '▶ వినిపిస్తోంది'; }
+    V.endSpeech(id, r.n);
+    if (!r.n && id === speakId && !V.capturing()) setStatus('idle');
+  }
+  function testVoice(msgEl) { msgEl.className = 'msgline'; msgEl.textContent = 'తెస్తున్నాను…'; say('నమస్కారం Anil. నేను Jarvis PC. నా గొంతు ఇలా ఉంటుంది.', msgEl); }
+
+  V.onWake = () => {
+    if (V.capturing()) return;
+    if (V.speaking()) {
+      if (/jarvis|జార్విస్/i.test(speakingText)) return;   // Jarvis's own voice saying the name
+      V.stopSpeaking();
+      J.log('info', 'wake while speaking → stopped, listening');
+      voiceTurn(true); return;
+    }
+    if (busy) return;
+    J.log('info', 'wake → listening');
+    voiceTurn();
+  };
+  V.onWakeState = (s) => { wakeState = s; chips(); if (!busy) setStatus('idle'); };
+  V.onSpeakState = (s) => { if (s === 'start') setStatus('speak'); else if (!V.capturing()) setStatus('idle'); };
+  let lvlTick = 0;
+  V.onLevel = (lv) => {
+    if (V.capturing()) orb.setLevel(Math.min(1, lv * 9));
+    if (++lvlTick % 4 === 0) $('lvlLabel').textContent = 'MIC ' + String(Math.min(99, Math.round(lv * 400))).padStart(2, '0');
+  };
+  V.onOutLevel = (lv) => { if (!V.capturing()) orb.setLevel(lv); };
+
+  // ---------- sheets ----------
+  function openSheet(which) {
+    $('sheet').classList.remove('hidden');
+    $('sheetTitle').textContent = which === 'pair' ? '📱 ఫోన్‌తో జత' : '⚙️ Settings';
+    const body = $('sheetBody'); body.dataset.which = which;
+    (which === 'pair' ? window.PairSheet : window.SettingsSheet).render(body);
+  }
+  function closeSheet() { $('sheet').classList.add('hidden'); $('sheetBody').textContent = ''; App.refresh(); }
+
+  // ---------- events ----------
+  $('btnMic').onclick = () => voiceTurn();
+  $('btnStop').onclick = () => { V.stopSpeaking(); V.cancel(); setStatus('idle'); };
+  $('btnSettings').onclick = () => openSheet('settings');
+  $('btnPair').onclick = () => openSheet('pair');
+  $('sheetClose').onclick = closeSheet;
+  $('sheet').addEventListener('click', (e) => { if (e.target === $('sheet')) closeSheet(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('sheet').classList.contains('hidden')) closeSheet(); });
+  $('askForm').onsubmit = (e) => {
+    e.preventDefault();
+    const q = $('q').value.trim(); if (!q || busy) return;
+    $('q').value = ''; V.stopSpeaking(); askTurn(q, 'typed');
+  };
+
+  J.on(({ type, data }) => {
+    if (type === 'clip') V.addClip(data);
+    else if (type === 'listen-now') voiceTurn();
+    else if (type === 'open-sheet') openSheet(data);
+    else if (type === 'settings') App.applySettings(data);
+    else if (type === 'update') { update = data; banner(); }
+    else if (type === 'link' || type === 'link-paired' || type === 'link-bye') {
+      if (data && data.status) linkSt = data; else J.link.status().then((s) => { linkSt = s; chips(); });
+      chips();
+      if (type === 'link-paired') addMsg('note', `✅ ఫోన్‌తో జత అయింది: ${data.phoneName}`);
+      if (type === 'link-bye') addMsg('note', '📱 ఫోన్ జత తీసేసింది.');
+      if (!$('sheet').classList.contains('hidden') && $('sheetBody').dataset.which === 'pair') window.PairSheet.render($('sheetBody'));
+    }
+  });
+
+  function clock() { $('clock').textContent = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }); }
+  setInterval(clock, 10e3); clock();
+
+  // ---------- start ----------
+  (async function init() {
+    ST = await J.state(); S = ST.settings; update = ST.update; linkSt = ST.link || linkSt;
+    banner(); chips(); setStatus('idle');
+    await reloadChat();
+    await ensureMic();
+    applyWake(); setStatus('idle');
+    J.log('info', `window ready (mic ${micReady ? 'on' : 'off'})`);
+  })();
+})();

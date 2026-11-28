@@ -1,0 +1,159 @@
+'use strict';
+// Phone <-> PC link over ntfy.sh with our own end-to-end lock (see linkcrypto.js).
+// ntfy only carries locked text: it cannot read it. The key K is made here and leaves this PC
+// ONLY inside the pairing QR on the screen. The QR is never sent to any AI.
+//
+// Phase 1 message kinds:
+//   phone -> PC : hello {name, app}   ping {}           bye {}
+//   PC -> phone : hello_ok {name, app}  pong {name, app}  bye {}
+// Later phases add cmd / result (phase 2) and sync (phase 3) on the same topics.
+
+const os = require('node:os');
+const L = require('./linkcrypto');
+
+const RELAY = 'https://ntfy.sh';
+const STALL_MS = 100e3;   // ntfy sends keepalives every ~45 s; nothing for 100 s = reconnect
+
+class Link {
+  // deps: { fetch, secret: {get(), set(str|'')}, state: {read(), write(obj)}, log, emit(event, data), version, now() }
+  constructor(deps) {
+    this.d = deps;
+    this.seen = new L.IdCache(200);
+    this.st = Object.assign({ status: 'none', phoneName: '', pairedAt: 0, lastId: '' }, deps.state.read() || {});
+    this.K = null; this.keys = null;
+    this.stopped = true; this.ctl = null; this.backoff = 2000; this.timer = null;
+  }
+
+  // Loads the locked key (if any). Call once before start().
+  async init() {
+    const k = await this.d.secret.get();
+    if (k) { try { this.K = Buffer.from(k, 'base64'); this.keys = L.derive(this.K); } catch { this.K = null; this.keys = null; } }
+    if (!this.keys && this.st.status !== 'none') { this.st.status = 'none'; this.save(); }
+    return this;
+  }
+
+  now() { return this.d.now ? this.d.now() : Date.now(); }
+  pcName() { return (os.hostname() || 'PC').slice(0, 40); }
+  status() { return { status: this.st.status, phoneName: this.st.phoneName, pairedAt: this.st.pairedAt }; }
+  save() { this.d.state.write({ status: this.st.status, phoneName: this.st.phoneName, pairedAt: this.st.pairedAt, lastId: this.st.lastId }); }
+  tell() { this.d.emit('link', this.status()); }
+
+  // A new QR (forgets any old pairing). Returns the QR text for the screen only.
+  async newPairing() {
+    if (this.keys && this.st.status === 'paired') await this.sendSafe('bye', {});
+    const K = L.newKey();
+    await this.d.secret.set(K.toString('base64'));   // throws if the Windows lock is missing: nothing changes then
+    this.K = K; this.keys = L.derive(K);
+    this.st = { status: 'waiting', phoneName: '', pairedAt: 0, lastId: '' };
+    this.seen = new L.IdCache(200);
+    this.save(); this.tell();
+    this.restart();
+    this.d.log.info('link: new pairing QR made (waiting for the phone)');
+    return L.qrText(this.K, this.pcName());
+  }
+
+  // Shows the current QR again while still waiting (same key).
+  currentQr() { return this.K && this.st.status === 'waiting' ? L.qrText(this.K, this.pcName()) : ''; }
+
+  async unpair() {
+    if (this.keys && this.st.status === 'paired') await this.sendSafe('bye', {});
+    await this.forget('unpaired here');
+  }
+
+  async forget(why) {
+    this.stop();
+    this.K = null; this.keys = null;
+    try { await this.d.secret.set(''); } catch (e) { this.d.log.warn('link: could not clear the key: ' + e.message); }
+    this.st = { status: 'none', phoneName: '', pairedAt: 0, lastId: '' };
+    this.save(); this.tell();
+    this.d.log.info(`link: forgotten (${why})`);
+  }
+
+  // ---------- sending ----------
+  async send(kind, fields) {
+    if (!this.keys) throw new Error('not paired');
+    const msg = Object.assign({ v: 1, id: L.newId(), t: Math.floor(this.now() / 1000), k: kind }, fields || {});
+    const body = L.seal(this.keys, L.DIR_TO_PHONE, msg);
+    const r = await this.d.fetch(`${RELAY}/${this.keys.topicToPhone}`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body });
+    if (!r.ok) throw new Error(`relay HTTP ${r.status}`);
+    this.d.log.info(`link: sent ${kind}`);
+  }
+  async sendSafe(kind, fields) {
+    try { await this.send(kind, fields); return true; } catch (e) { this.d.log.warn(`link: send ${kind} failed: ${e.message}`); return false; }
+  }
+
+  // ---------- receiving ----------
+  async handle(ev) {
+    if (!ev || ev.event !== 'message' || typeof ev.message !== 'string') return;
+    if (ev.id) { this.st.lastId = ev.id; }
+    const obj = L.open(this.keys, L.DIR_TO_PC, ev.message);
+    if (!obj) { this.d.log.warn('link: a message that is not ours (dropped)'); return; }
+    const ok = L.fresh(obj, Number(ev.time) || Math.floor(this.now() / 1000), Math.floor(this.now() / 1000), this.seen);
+    if (ok !== 'ok') { this.d.log.warn(`link: ${obj.k || '?'} dropped (${ok})`); return; }
+    const me = { name: this.pcName(), app: this.d.version };
+    if (obj.k === 'hello') {
+      const name = String(obj.name || 'ఫోన్').slice(0, 40);
+      const first = this.st.status !== 'paired';
+      this.st.status = 'paired'; this.st.phoneName = name; this.st.pairedAt = this.st.pairedAt || this.now();
+      this.save(); this.tell();
+      this.d.log.info(`link: hello from the phone (${first ? 'paired now' : 'again'})`);
+      await this.sendSafe('hello_ok', me);
+      if (first) this.d.emit('link-paired', this.status());
+    } else if (obj.k === 'ping') {
+      if (this.st.status !== 'paired') { this.d.log.warn('link: ping before hello (ignored)'); return; }
+      await this.sendSafe('pong', me);
+      this.d.emit('link-ping', {});
+    } else if (obj.k === 'bye') {
+      await this.forget('the phone said bye');
+      this.d.emit('link-bye', {});
+    } else {
+      this.d.log.info(`link: kind "${obj.k}" is for a later phase (ignored)`);
+    }
+    this.save();
+  }
+
+  // ---------- the stream ----------
+  start() { if (!this.keys) return; if (!this.stopped) return; this.stopped = false; this.loop(); }
+  stop() { this.stopped = true; if (this.ctl) { try { this.ctl.abort(); } catch { /* */ } } if (this.timer) clearTimeout(this.timer); }
+  restart() { this.stop(); setTimeout(() => this.start(), 50); }
+
+  async loop() {
+    while (!this.stopped && this.keys) {
+      const keys = this.keys;
+      const since = this.st.lastId || '12h';
+      const ctl = new AbortController(); this.ctl = ctl;
+      let stall = setTimeout(() => ctl.abort(), STALL_MS);
+      try {
+        const r = await this.d.fetch(`${RELAY}/${keys.topicToPc}/json?since=${encodeURIComponent(since)}`, { signal: ctl.signal });
+        if (!r.ok) throw new Error(`relay HTTP ${r.status}`);
+        this.backoff = 2000;
+        this.d.emit('link-net', { up: true });
+        const reader = r.body.getReader();
+        const dec = new TextDecoder();
+        let buf = '';
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          clearTimeout(stall); stall = setTimeout(() => ctl.abort(), STALL_MS);
+          buf += dec.decode(value, { stream: true });
+          let i;
+          while ((i = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+            if (!line) continue;
+            let ev; try { ev = JSON.parse(line); } catch { continue; }
+            if (this.keys !== keys) break;  // pairing changed meanwhile
+            await this.handle(ev);
+          }
+          if (this.stopped || this.keys !== keys) break;
+        }
+      } catch (e) {
+        if (!this.stopped) { this.d.log.warn(`link: stream ${e.name === 'AbortError' ? 'quiet too long' : e.message}; again in ${Math.round(this.backoff / 1000)} s`); this.d.emit('link-net', { up: false }); }
+      } finally { clearTimeout(stall); }
+      if (this.stopped) break;
+      await new Promise((res) => { this.timer = setTimeout(res, this.backoff); });
+      this.backoff = Math.min(this.backoff * 2, 60e3);
+    }
+  }
+}
+
+module.exports = { Link, RELAY };
