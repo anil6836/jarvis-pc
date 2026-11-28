@@ -63,7 +63,7 @@ function multipart(fields, file) {
 function geminiModel(m) { return String(m || '').replace(/^models\//, ''); }
 
 // ---------- system prompt ----------
-function systemPrompt(now, city) {
+function systemPrompt(now, city, memory) {
   return [
     'నువ్వు Jarvis PC — Anil ల్యాప్‌టాప్‌లో ఉండే Jarvis. అతని ఫోన్‌లో ఇంకో Jarvis ఉంది; నువ్వు దాని తోడు.',
     'ఎప్పుడూ తెలుగులో జవాబు ఇవ్వు (Anil ఇంగ్లీష్‌లో అడిగినా తెలుగులోనే). చిన్నగా, సింపుల్‌గా: మాట్లాడేందుకు 1–3 వాక్యాలు, అవసరమైతేనే ఎక్కువ.',
@@ -82,7 +82,9 @@ function systemPrompt(now, city) {
     'పాస్‌వర్డ్, OTP, PIN, బ్యాంక్ వివరాలు ఎప్పుడూ అడగకు, చెప్పకు.',
     `ఇప్పుడు భారత సమయం: ${now.weekday}, ${now.date}, ${now.time}.`,
     city ? `Anil ఊరు (Settings): ${city}.` : 'Anil ఊరు Settings లో ఇంకా పెట్టలేదు.',
-  ].join('\n');
+  ].concat(memory === undefined ? [] : [
+    'Anil "గుర్తుంచుకో" అంటే notes tool (remember) పిలువు; నోట్ / మిషన్ కి add_note / add_mission. ఇంతకు ముందు చెప్పిన విషయం అడిగితే ముందు కింది జ్ఞాపకాలు చూడు, అక్కడ లేకపోతే notes find. notes tool పిలవకుండా "గుర్తుంచుకున్నాను" / "నోట్ చేశాను" అని ఎప్పుడూ అనకు. ఏదీ తీసేయలేవు.',
+  ].concat(memory ? [memory] : [])).join('\n');
 }
 
 // ---------- brain ----------
@@ -97,17 +99,18 @@ async function think(ctx, history, question) {
   if (!model) throw new AiError('setup', 'no brain model chosen');
   const key = await ctx.key(provider);
   if (!key) throw new AiError('nokey', `no ${provider} key`);
-  const sys = systemPrompt(tools.nowText(ctx.now ? ctx.now() : new Date()), ctx.settings.city);
+  const sys = systemPrompt(tools.nowText(ctx.now ? ctx.now() : new Date()), ctx.settings.city, ctx.notes ? (ctx.memory || '') : undefined);
   const past = history.slice(-HISTORY_TURNS * 2);
-  const toolCtx = { fetch: ctx.fetch, city: ctx.settings.city, now: ctx.now, pc: ctx.pc, practice: !!ctx.practice };
+  const toolCtx = { fetch: ctx.fetch, city: ctx.settings.city, now: ctx.now, pc: ctx.pc, notes: ctx.notes, practice: !!ctx.practice };
   const calls = [];
   const runTool = async (name, args) => {
-    ctx.log && ctx.log.info('tool', name === 'laptop' ? `laptop ${args && args.job}` : name);
+    ctx.log && ctx.log.info('tool', name === 'laptop' ? `laptop ${args && args.job}` : name === 'notes' ? `notes ${args && args.action}` : name);
     const result = await tools.run(name, args, toolCtx);
     calls.push({ name, args: args || {}, result });
     return result;
   };
-  const done = () => !!ctx.practice || calls.some((c) => c.name === 'laptop');
+  // a laptop job or a saved note ends the turn: its own result is said (find goes back to the brain to answer)
+  const done = () => !!ctx.practice || calls.some((c) => c.name === 'laptop' || (c.name === 'notes' && tools.NOTE_WRITES.has(c.args && c.args.action)));
   let text;
   if (provider === 'openai' || provider === 'venice') text = await thinkOpenAI(ctx, provider, model, key, sys, past, question, runTool, done);
   else if (provider === 'gemini') text = await thinkGemini(ctx, model, key, sys, past, question, runTool, done);

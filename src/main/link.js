@@ -5,19 +5,26 @@
 //
 // Message kinds:
 //   phone -> PC : hello {name, app}   ping {}   bye {}   cmd {cid, action, args, confirmed}   ask {cid, text}
+//                 sync {seq, base, full, put, del, diaryOn, done, fail, off?}            (phase 3.1, see sync.js)
 //   PC -> phone : hello_ok {name, app}  pong {name, app}  bye {}   result {cid, ok, te, code?, data?}
-// Phase 3 will add sync on the same topics.
+//                 sync_req {have}  sync_ack {seq}  edit {edits}                         (phase 3.1)
+// A message bigger than 4096 bytes is kept by the relay as a file (still locked with our key; gone after 3 hours).
+// Sync messages may wait on the relay while the other side is off: they are taken up to a day old (never twice).
 
 const os = require('node:os');
 const L = require('./linkcrypto');
 
 const RELAY = 'https://ntfy.sh';
 const STALL_MS = 100e3;   // ntfy sends keepalives every ~45 s; nothing for 100 s = reconnect
+const ANY_AGE = new Set(['bye', 'sync']);   // may be read late; still locked, still never twice
+const FILE_MAX = 16 * 1024 * 1024;
 
 class Link {
-  // deps: { fetch, secret: {get(), set(str|'')}, state: {read(), write(obj)}, log, emit(event, data), version, now() }
+  // deps: { fetch, secret: {get(), set(str|'')}, state: {read(), write(obj)}, log, emit(event, data), version, now(),
+  //         onCommand(m), onSync(m), onPhoneHello(), onPhoneSeen(kind), onForget(why), relay?, wait? }
   constructor(deps) {
     this.d = deps;
+    this.relay = deps.relay || RELAY;
     this.seen = new L.IdCache(200);
     this.st = Object.assign({ status: 'none', phoneName: '', pairedAt: 0, lastId: '' }, deps.state.read() || {});
     this.K = null; this.keys = null;
@@ -45,6 +52,7 @@ class Link {
   // A new QR (forgets any old pairing). Returns the QR text for the screen only.
   async newPairing() {
     if (this.keys && this.st.status === 'paired') await this.sendSafe('bye', {});
+    if (this.d.onForget) await this.d.onForget('a new pairing QR');
     const K = L.newKey();
     await this.d.secret.set(K.toString('base64'));   // throws if the Windows lock is missing: nothing changes then
     this.K = K; this.keys = L.derive(K);
@@ -71,6 +79,7 @@ class Link {
     this.st = { status: 'none', phoneName: '', pairedAt: 0, lastId: '' };
     this.save(); this.tell();
     this.d.log.info(`link: forgotten (${why})`);
+    if (this.d.onForget) await this.d.onForget(why);
   }
 
   // A result that fits one ntfy message (≤ 4096 bytes after locking): data first, then the text, gets shorter.
@@ -89,7 +98,7 @@ class Link {
     if (!this.keys) throw new Error('not paired');
     const msg = Object.assign({ v: 1, id: L.newId(), t: Math.floor(this.now() / 1000), k: kind }, fields || {});
     const body = L.seal(this.keys, L.DIR_TO_PHONE, msg);
-    const post = () => this.d.fetch(`${RELAY}/${this.keys.topicToPhone}`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body });
+    const post = () => this.d.fetch(`${this.relay}/${this.keys.topicToPhone}`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body });
     let r = await post();
     if (r.status === 429) {   // the free relay says "too many, slow down" (many quick taps): wait once, send the same message again
       this.d.log.warn(`link: relay busy (429) — sending ${kind} again in 3 s`);
@@ -107,12 +116,15 @@ class Link {
   async handle(ev) {
     if (!ev || ev.event !== 'message' || typeof ev.message !== 'string') return;
     if (ev.id) { this.st.lastId = ev.id; }
-    const obj = L.open(this.keys, L.DIR_TO_PC, ev.message);
+    let obj = L.open(this.keys, L.DIR_TO_PC, ev.message);
+    if (!obj && ev.attachment && typeof ev.attachment.url === 'string') obj = await this.openFile(ev.attachment);
     if (!obj) { this.d.log.warn('link: a message that is not ours (dropped)'); return; }
     let ok = L.fresh(obj, Number(ev.time) || Math.floor(this.now() / 1000), Math.floor(this.now() / 1000), this.seen);
-    // A "bye" may be read late (the other side was offline). Accept it at any age: it is still locked with our
-    // key, never accepted twice, and after a bye the key is gone, so an old bye can never end a NEW pairing.
-    if (ok === 'old' && obj.k === 'bye' && /^[0-9a-f]{16}$/.test(obj.id) && !this.seen.has(obj.id)) { this.seen.add(obj.id); ok = 'ok'; }
+    // A "bye" or a "sync" may be read late (the other side was offline). Accept it up to a day old: it is still
+    // locked with our key and never accepted twice. After a bye the key is gone, so an old bye can never end a NEW
+    // pairing; a late sync only ever brings the phone's own notes (and an out-of-order one just asks for all again).
+    const age = Math.abs(Math.floor(this.now() / 1000) - Number(obj.t));
+    if (ok === 'old' && ANY_AGE.has(obj.k) && (obj.k === 'bye' || age <= 86400) && /^[0-9a-f]{16}$/.test(obj.id) && !this.seen.has(obj.id)) { this.seen.add(obj.id); ok = 'ok'; }
     if (ok !== 'ok') { this.d.log.warn(`link: ${obj.k || '?'} dropped (${ok})`); return; }
     const me = { name: this.pcName(), app: this.d.version };
     if (obj.k === 'hello') {
@@ -123,6 +135,7 @@ class Link {
       this.d.log.info(`link: hello from the phone (${first ? 'paired now' : 'again'})`);
       await this.sendSafe('hello_ok', me);
       if (first) this.d.emit('link-paired', this.status());
+      if (this.d.onPhoneHello) { try { await this.d.onPhoneHello(first); } catch (e) { this.d.log.warn('link: ' + e.message); } }
     } else if (obj.k === 'ping') {
       if (this.st.status !== 'paired') { this.d.log.warn('link: ping before hello (ignored)'); return; }
       await this.sendSafe('pong', me);
@@ -143,13 +156,32 @@ class Link {
       const job = obj.k === 'ask' ? (this.askChain = this.askChain.then(run, run)) : run();
       this.jobs.add(job);
       job.catch(() => {}).finally(() => this.jobs.delete(job));
+    } else if (obj.k === 'sync') {
+      if (this.st.status !== 'paired') { this.d.log.warn('link: sync before hello (ignored)'); return; }
+      try { if (this.d.onSync) await this.d.onSync(obj); } catch (e) { this.d.log.warn('link: sync failed ' + e.message); }
     } else if (obj.k === 'bye') {
       await this.forget('the phone said bye');
       this.d.emit('link-bye', {});
     } else {
       this.d.log.info(`link: kind "${obj.k}" is not known here (ignored)`);
     }
+    // The phone is reachable right now: laptop note changes still waiting go again.
+    if (this.st.status === 'paired' && obj.k !== 'bye' && this.d.onPhoneSeen) { try { await this.d.onPhoneSeen(obj.k); } catch (e) { this.d.log.warn('link: ' + e.message); } }
     this.save();
+  }
+
+  // A big message the relay keeps as a file: fetched only from the relay itself, opened with our key like any other.
+  async openFile(att) {
+    try {
+      const u = new URL(att.url);
+      if (u.origin !== new URL(this.relay).origin) { this.d.log.warn('link: a file from another place (ignored)'); return null; }
+      if (Number(att.size) > FILE_MAX) { this.d.log.warn('link: a file too big (ignored)'); return null; }
+      const r = await this.d.fetch(att.url, {});
+      if (!r.ok) { this.d.log.warn(`link: file ${r.status}`); return null; }
+      const text = await r.text();
+      if (text.length > FILE_MAX) return null;
+      return L.open(this.keys, L.DIR_TO_PC, text.trim());
+    } catch (e) { this.d.log.warn('link: file not read: ' + e.message); return null; }
   }
 
   // ---------- the stream ----------
@@ -169,7 +201,7 @@ class Link {
       const ctl = new AbortController(); this.ctl = ctl;
       let stall = setTimeout(() => ctl.abort(), STALL_MS);
       try {
-        const r = await this.d.fetch(`${RELAY}/${keys.topicToPc}/json?since=${encodeURIComponent(since)}`, { signal: ctl.signal });
+        const r = await this.d.fetch(`${this.relay}/${keys.topicToPc}/json?since=${encodeURIComponent(since)}`, { signal: ctl.signal });
         if (!r.ok) throw new Error(`relay HTTP ${r.status}`);
         this.backoff = 2000;
         this.d.emit('link-net', { up: true });

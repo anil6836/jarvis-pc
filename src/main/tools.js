@@ -89,7 +89,30 @@ const LAPTOP = {
     required: ['job'],
   },
 };
-function declsFor(ctx) { return ctx && ctx.pc ? DECLS.concat([LAPTOP]) : DECLS; }
+// Phase 3.1: his memories / notes / missions / diary (kept on the phone, mirrored here; see sync.js).
+const NOTES = {
+  name: 'notes',
+  description: "Anil's memories, notes, missions and diary (his phone keeps them; this laptop has a copy). " +
+    'remember: save a lasting fact when he says remember / గుర్తుంచుకో (text = the fact, in his words). add_note: a note. ' +
+    'add_mission: a task / goal to track. complete_mission: mark an open mission done (id from the list in the instructions). ' +
+    'find: search his memories, notes, missions and diary for words (query) when he asks about something he told Jarvis before. ' +
+    'Nothing can be deleted with this tool.',
+  parameters: {
+    type: 'object',
+    properties: {
+      action: { type: 'string', enum: ['remember', 'add_note', 'add_mission', 'complete_mission', 'find'] },
+      text: { type: 'string' }, id: { type: 'string' }, query: { type: 'string' },
+    },
+    required: ['action'],
+  },
+};
+const NOTE_WRITES = new Set(['remember', 'add_note', 'add_mission', 'complete_mission']);
+function declsFor(ctx) {
+  let d = DECLS;
+  if (ctx && ctx.pc) d = d.concat([LAPTOP]);
+  if (ctx && ctx.notes) d = d.concat([NOTES]);
+  return d;
+}
 
 // What Jarvis PC says from the tool data itself (used when the brain does not get a second turn).
 function timeLine(n) { return `ఇప్పుడు ${n.time}. ఈరోజు ${n.weekday}, ${n.date}.`; }
@@ -160,10 +183,15 @@ async function run(name, args, ctx) {
       const { job, ...rest } = a;
       return await ctx.pc(job, rest);
     }
+    if (name === 'notes') {
+      if (!ctx.notes) return { error: 'not_available', te: 'నోట్స్ ఇక్కడ అందుబాటులో లేవు.' };
+      if (ctx.practice) return { ok: true, practice: true, te: '(పరీక్ష) notes' };
+      return await ctx.notes(a.action, a);
+    }
     return { error: 'unknown_tool', te: 'ఆ పని నాకు తెలియదు.' };
   } catch (e) {
     return { error: 'failed', detail: String(e && e.message || e).slice(0, 120), te: 'ఆ పని కాలేదు.' };
   }
 }
 
-module.exports = { DECLS, LAPTOP, JOBS, declsFor, run, nowText, weatherWord, weatherLine, timeLine, teTime, istParts };
+module.exports = { DECLS, LAPTOP, NOTES, NOTE_WRITES, JOBS, declsFor, run, nowText, weatherWord, weatherLine, timeLine, teTime, istParts };

@@ -235,9 +235,9 @@
   // ---------- sheets ----------
   function openSheet(which, opts) {
     $('sheet').classList.remove('hidden');
-    $('sheetTitle').textContent = which === 'pair' ? '📱 ఫోన్ జత' : '⚙️ Settings';
+    $('sheetTitle').textContent = which === 'pair' ? '📱 ఫోన్ జత' : which === 'notes' ? '📚 నోట్స్ (ఫోన్‌తో sync)' : '⚙️ Settings';
     const body = $('sheetBody'); body.dataset.which = which;
-    (which === 'pair' ? window.PairSheet : window.SettingsSheet).render(body, opts || {});
+    (which === 'pair' ? window.PairSheet : which === 'notes' ? window.NotesSheet : window.SettingsSheet).render(body, opts || {});
   }
   function closeSheet() { $('sheet').classList.add('hidden'); $('sheetBody').textContent = ''; App.refresh(); }
 
@@ -246,6 +246,7 @@
   $('btnStop').onclick = () => { stopVoice(); V.cancel(); setStatus('idle'); };
   $('btnSettings').onclick = () => openSheet('settings');
   $('btnPair').onclick = () => openSheet('pair');
+  $('btnNotes').onclick = () => openSheet('notes');
   $('sheetClose').onclick = closeSheet;
   $('sheet').addEventListener('click', (e) => { if (e.target === $('sheet')) closeSheet(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('sheet').classList.contains('hidden')) closeSheet(); });
@@ -267,6 +268,7 @@
     else if (type === 'power') powerBar(data);
     else if (type === 'note') addMsg('note', data);
     else if (type === 'chat-add') addMsg(data.role, data.text, data.via, data.at, data);
+    else if (type === 'notes') { if (window.NotesSheet && !$('sheet').classList.contains('hidden')) window.NotesSheet.update(data); }
     else if (type === 'modeltest') { if (window.SettingsSheet && window.SettingsSheet.onTest) window.SettingsSheet.onTest(data); }
     else if (type === 'phone-say') { addMsg('note', '📱 ఫోన్ నుంచి: ' + data.text); if (S.voice.provider && !busy) { stopVoice(); say(data.text); } }
     else if (type === 'link' || type === 'link-paired' || type === 'link-bye') {

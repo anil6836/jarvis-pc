@@ -25,6 +25,7 @@ const { makeJobs, toolError } = require('./jobs');
 const { Turns } = require('./turn');
 const quick = require('./quick');
 const modeltest = require('./modeltest');
+const { Sync } = require('./sync');
 
 const ROOT = path.join(__dirname, '..', '..');      // app root (inside app.asar when installed)
 const RENDERER = path.join(__dirname, '..', 'renderer');
@@ -64,7 +65,8 @@ function start() {
     encrypt: (s) => safeStorage.encryptStringAsync(s),
     decrypt: async (b) => { const r = await safeStorage.decryptStringAsync(b); return typeof r === 'string' ? r : r.result; },
   };
-  let store = null, link = null, helper = null, pc = null, jobs = null, turns = null;
+  let store = null, link = null, helper = null, pc = null, jobs = null, turns = null, sync = null;
+  const SYNC_FILE = path.join(DATA, 'sync.lock.json');   // 3.1: his notes / memories / missions / diary mirror, Windows-locked
   const CHAT_FILE = path.join(DATA, 'chat.json');
   let chat = [];   // [{role:'user'|'assistant', text, via, at}]
 
@@ -83,8 +85,17 @@ function start() {
     helper = new WinHelper({ script: HELPER_PS, log });
     pc = new Pc({ helper, openExternal: (u) => shell.openExternal(u), openPath: (p) => shell.openPath(p), showInFolder: (p) => shell.showItemInFolder(p), fetch: fetchFn, log, home: os.homedir(), fsp: fs.promises });
     jobs = makeJobs({ pc, doPower, lookScreen, gate, send, notify, settings: () => store.get(), log });
+    sync = new Sync({
+      load: async () => { const t = await store.getSecret(SYNC_FILE, 's'); return t ? JSON.parse(t) : null; },
+      save: (o) => store.setSecret(SYNC_FILE, 's', JSON.stringify(o)),
+      send: (k, f) => (link ? link.sendSafe(k, f) : Promise.resolve(false)),
+      paired: () => !!link && link.status().status === 'paired',
+      log, emit: (t, d) => send(t, d), flushDelay: 1500,
+    });
+    await sync.init();
     turns = new Turns({
       settings: () => store.get(), aiCtx, think: ai.think, jobs, gate, doPower, send, log,
+      notes: { tool: (a, args) => sync.tool(a, args), context: () => sync.context() },
       chat: { all: () => chat, push: (m) => chat.push(m), drop: (m) => { const i = chat.lastIndexOf(m); if (i >= 0) chat.splice(i, 1); }, save: saveChat },
     });
 
@@ -94,6 +105,10 @@ function start() {
       state: { read: () => readJson(path.join(DATA, 'link.json'), {}), write: (o) => writeAtomic(path.join(DATA, 'link.json'), JSON.stringify(o)) },
       log, version: VERSION,
       onCommand: (m) => phoneCommand(m),
+      onSync: (m) => sync.onSync(m),
+      onPhoneHello: () => sync.request(true),
+      onPhoneSeen: () => sync.onPhoneSeen(),
+      onForget: (why) => sync.clear(why),
       emit: (type, data) => {
         send(type, data);
         if (type === 'link-paired') notify(`✅ ఫోన్‌తో జత అయింది: ${data.phoneName}`);
@@ -112,6 +127,9 @@ function start() {
     if (!globalShortcut.register(HOTKEY, () => { show(); send('listen-now', {}); })) log.warn(`hotkey ${HOTKEY} is taken by another app`);
 
     link.start();
+    // 3.1: once a while after start, ask the phone what is new; waiting laptop changes are retried now and then.
+    setTimeout(() => sync.request(false).catch((e) => log.warn('sync: ' + e.message)), 8e3);
+    setInterval(() => sync.flush().catch((e) => log.warn('sync: ' + e.message)), 30 * 60e3);
 
     setTimeout(checkUpdate, 20e3);
     setInterval(checkUpdate, 24 * 3600e3);
@@ -377,6 +395,14 @@ function start() {
 
     handle('ask', (text, via) => turns.handle(text, via, 'window'));
     handle('quick:list', () => quick.LIST);
+    // 3.1 notes sheet
+    handle('notes:view', () => sync.view());
+    handle('notes:edit', (list, op, f) => sync.edit(String(list || ''), String(op || ''), f && typeof f === 'object' ? { id: f.id, text: f.text, date: f.date } : {}));
+    handle('notes:sync', async () => {
+      if (!link || link.status().status !== 'paired') return { ok: false, te: 'ఫోన్ జత లేదు.' };
+      const ok = await sync.request(true);
+      return ok ? { ok: true, te: 'ఫోన్‌ని అడిగాను. ఫోన్‌లో Jarvis తెరిస్తే వెంటనే, లేకపోతే అరగంటలో వస్తుంది.' } : { ok: false, te: 'ఇప్పుడు ఫోన్‌కి చేరలేదు (ఇంటర్నెట్ చూడండి).' };
+    });
 
     handle('confirm:answer', async (id, yes) => {
       const action = gate.answer(id);

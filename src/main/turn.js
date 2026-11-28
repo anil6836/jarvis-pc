@@ -8,6 +8,9 @@ const quick = require('./quick');
 const ODD = 'సారీ Anil, సరిగ్గా వినపడలేదు (మాటలు వేరే భాష అక్షరాల్లో వచ్చాయి) — అందుకే ఏ పనీ చేయలేదు. మళ్ళీ చెప్పండి.';
 const FAKE = 'ఆ పని జరగలేదు Anil — మోడల్ పని చేయకుండానే "చేశాను" అనబోయింది. మళ్ళీ చెప్పండి.';
 const EMPTY = 'మెదడు నుంచి జవాబు రాలేదు. మళ్ళీ అడగండి.';
+const NOT_SAVED = 'అది సేవ్ అవ్వలేదు Anil — మోడల్ సేవ్ చేయకుండానే "గుర్తుంచుకున్నాను" అనబోయింది. మళ్ళీ చెప్పండి.';
+// "I saved it" words (memories / notes / missions) — true only when the notes tool really saved something.
+const SAVED = /(గుర్తుంచుకున్నాను|గుర్తు పెట్టుకున్నాను|గుర్తుపెట్టుకున్నాను|గుర్తుపెట్టుకుంటాను|గుర్తుంచుకుంటాను|నోట్ చేశాను|నోట్ చేసుకున్నాను|నోట్ రాశాను|రాసుకున్నాను|డైరీలో రాశాను|మిషన్ జోడించాను|మిషన్ పూర్తి చేశాను|\b(saved|noted|remembered)\b)/i;
 
 // "I did it" words: Telugu past / ongoing action, and the English ones some models slip into.
 const CLAIM = /(చేశాను|చేసాను|చేసేశాను|చేసేసాను|పెట్టాను|పెట్టేశాను|తెరిచాను|తెరిచేశాను|ఆపాను|ఆపేశాను|ఆపేసాను|పెంచాను|తగ్గించాను|మూసేశాను|మూసేసాను|మూశాను|మార్చాను|ప్లే అవుతోంది|ప్లే అవుతుంది|ప్లే చేస్తున్నాను|ప్లే చేశాను|ప్లే చేసాను|తెరుస్తున్నాను|ఆపుతున్నాను|పెడుతున్నాను|పెంచుతున్నాను|తగ్గిస్తున్నాను|తెరిచి ఉంది|లాక్ అయింది|తెరుస్తాను|ఆపుతాను|ఆపేస్తాను|పెడతాను|పెడుతాను|పెంచుతాను|తగ్గిస్తాను|మూసేస్తాను|ప్లే చేస్తాను|చేస్తాను|\b(done|opened|closed|paused|resumed|muted|unmuted|increased|decreased|locked|playing now|now playing|turned (up|down)|set the volume|volume set)\b)/i;
@@ -76,6 +79,7 @@ class Turns {
     let r;
     try {
       const ctx = { ...d.aiCtx(), pc: (job, args) => d.jobs.run(job, args, { ...t, via: 'brain' }) };
+      if (d.notes) { ctx.notes = (action, args) => d.notes.tool(action, args); ctx.memory = d.notes.context(); }
       r = await d.think(ctx, past, q);
     } catch (e) {
       d.chat.drop(user);
@@ -83,14 +87,19 @@ class Turns {
       return { ok: false, error: require('./ai').teError(e, 'brain') };
     }
     const b = s.brain || {};
-    const jobsRan = r.calls.filter((c) => c.name === 'laptop');
+    const isWrite = (c) => c.name === 'notes' && c.args && ['remember', 'add_note', 'add_mission', 'complete_mission'].includes(c.args.action);
+    const jobsRan = r.calls.filter((c) => c.name === 'laptop' || isWrite(c));
     d.log.info(`brain ${b.provider}/${b.model}: ${Date.now() - t0} ms${r.calls.length ? ' tools ' + r.calls.map((c) => (c.name === 'laptop' ? 'laptop:' + (c.args && c.args.job) : c.name)).join(',') : ''}${source === 'phone' ? ' (from the phone)' : ''}`);
     if (jobsRan.length) {
       const lines = [];
       for (const c of r.calls) { const te = c.result && c.result.te; if (te && !lines.includes(te)) lines.push(te); }
-      return reply(lines.join(' ') || EMPTY, { jobs: jobsRan.map((c) => ({ job: c.args && c.args.job, ok: !!(c.result && c.result.ok) })) });
+      return reply(lines.join(' ') || EMPTY, { jobs: jobsRan.map((c) => ({ job: c.name === 'notes' ? 'notes:' + c.args.action : c.args && c.args.job, ok: !!(c.result && c.result.ok) })) });
     }
     if (r.text) {
+      if (SAVED.test(r.text) && d.notes) {
+        d.log.warn(`brain ${b.provider}/${b.model} said it saved a note without saving — not passed on`);
+        return reply(NOT_SAVED, { fake: true });
+      }
       if (fakeDone(q, r.text)) {
         d.log.warn(`brain ${b.provider}/${b.model} said it did a laptop job without doing it — not passed on`);
         return reply(FAKE, { fake: true });
@@ -102,4 +111,4 @@ class Turns {
   }
 }
 
-module.exports = { Turns, fakeDone, ODD, FAKE };
+module.exports = { Turns, fakeDone, ODD, FAKE, NOT_SAVED };
