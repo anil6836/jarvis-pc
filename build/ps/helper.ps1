@@ -21,7 +21,7 @@ namespace JarvisPc {
     int GetMasterVolumeLevelScalar(out float pfLevel);
     int k(); int l(); int m(); int n();
     int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid pguidEventContext);
-    int GetMute(out bool pbMute);
+    int GetMute([MarshalAs(UnmanagedType.Bool)] out bool pbMute);
   }
   [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
   interface IMMDevice {
@@ -57,6 +57,12 @@ namespace JarvisPc {
   public static class Keys {
     [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     public static void Tap(byte vk) { keybd_event(vk, 0, 1, UIntPtr.Zero); keybd_event(vk, 0, 3, UIntPtr.Zero); }
+  }
+
+  public static class Screen {
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    // Screen off (on Modern Standby laptops this also starts standby). PostMessage never waits for other windows.
+    public static bool Off() { return PostMessage(new IntPtr(0xFFFF), 0x0112, new IntPtr(0xF170), new IntPtr(2)); }
   }
 
   public static class Front {
@@ -114,7 +120,8 @@ function Run($cmd, $a) {
     'battery' {
       $b = Get-CimInstance -ClassName Win32_Battery | Select-Object -First 1
       if (-not $b) { return @{ present = $false } }
-      return @{ present = $true; percent = [int]$b.EstimatedChargeRemaining; charging = ([int]$b.BatteryStatus -eq 2 -or [int]$b.BatteryStatus -ge 6) }
+      $st = [int]$b.BatteryStatus
+      return @{ present = $true; percent = [int]$b.EstimatedChargeRemaining; charging = ($st -eq 2 -or ($st -ge 6 -and $st -le 9)) }
     }
     'apps' {
       $list = Get-StartApps | ForEach-Object { @{ name = $_.Name; id = $_.AppID } }
@@ -123,7 +130,7 @@ function Run($cmd, $a) {
     'launch' {
       $id = [string]$a.id
       if (-not $id) { throw "no app id" }
-      Start-Process -FilePath 'explorer.exe' -ArgumentList ("shell:AppsFolder\" + $id)
+      Start-Process -FilePath 'explorer.exe' -ArgumentList ('"shell:AppsFolder\' + $id + '"')
       return @{ started = $true }
     }
     'windows' {
@@ -136,11 +143,7 @@ function Run($cmd, $a) {
       return @{ asked = $done }
     }
     'front' { $f = [JarvisPc.Front]::Info(); return @{ name = $f[0]; title = $f[1]; pid = [int]$f[2] } }
-    'sleep' {
-      Add-Type -AssemblyName System.Windows.Forms
-      $r = [System.Windows.Forms.Application]::SetSuspendState('Suspend', $false, $false)
-      return @{ slept = $r }
-    }
+    'screen_off' { return @{ off = [JarvisPc.Screen]::Off() } }
     default { throw "unknown command" }
   }
 }

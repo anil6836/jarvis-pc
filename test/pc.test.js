@@ -17,6 +17,7 @@ const { Store, DEFAULTS, merge } = require('../src/main/store');
 
 const quiet = { info() {}, warn() {} };
 const APPS = [
+  { name: 'Uninstall Google Chrome', id: 'Uninstall.Chrome' }, { name: 'Zoom Setup', id: 'ZoomSetup' },
   { name: 'Google Chrome', id: 'Chrome' }, { name: 'Microsoft Edge', id: 'MSEdge' }, { name: 'Notepad', id: 'Microsoft.WindowsNotepad_8wekyb3d8bbwe!App' },
   { name: 'Calculator', id: 'Microsoft.WindowsCalculator_8wekyb3d8bbwe!App' }, { name: 'Settings', id: 'windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel' },
   { name: 'File Explorer', id: 'Microsoft.Windows.Explorer' }, { name: 'VLC media player', id: '{6D809377}\\VideoLAN\\VLC\\vlc.exe' },
@@ -33,7 +34,7 @@ function fakeHelper(state) {
       switch (cmd) {
         case 'apps': return { apps: APPS };
         case 'launch': return { started: true };
-        case 'windows': return { windows: [{ name: 'chrome', pid: 11, title: 'YouTube - Google Chrome' }, { name: 'chrome', pid: 12, title: 'Gmail' }, { name: 'Jarvis PC', pid: 99, title: 'Jarvis PC' }, { name: 'notepad', pid: 20, title: 'notes.txt - Notepad' }] };
+        case 'windows': return { windows: [{ name: 'chrome', pid: 11, title: 'YouTube - Google Chrome' }, { name: 'chrome', pid: 12, title: 'Gmail' }, { name: 'Jarvis PC', pid: 99, title: 'Jarvis PC' }, { name: 'notepad', pid: 20, title: 'notes.txt - Notepad' }, { name: 'calc', pid: 21, title: 'Calculator' }, { name: 'code', pid: 22, title: 'main.js' }].concat(state.extraWindows || []) };
         case 'close': return { asked: true };
         case 'volume_get': return { level: state.vol, muted: state.muted };
         case 'volume_set': state.vol = args.level; state.muted = false; return { level: state.vol, muted: false };
@@ -56,6 +57,17 @@ function makePc(extra) {
   return { pc, state, opened, helper };
 }
 
+test('bank / payment web addresses are refused even when written joined-up', async () => {
+  const { blockedUrl, blockedSearch } = require('../src/main/pc');
+  for (const u of ['https://www.hdfcbank.com', 'https://www.icicibank.com/', 'https://www.axisbank.com', 'https://www.bankofbaroda.in', 'https://canarabank.com', 'https://www.pnbindia.in', 'https://www.idfcfirstbank.com', 'https://www.unionbankofindia.co.in', 'https://www.paypal.com', 'https://retail.onlinesbi.sbi', 'https://paytm.com', 'https://pay.google.com', 'https://www.amazon.in/amazonpay/home', 'https://kite.zerodha.com'])
+    assert.ok(blockedUrl(u), u);
+  for (const u of ['https://www.youtube.com', 'https://eenadu.net', 'https://www.spotify.com', 'https://www.google.com/search?q=weather', 'https://te.wikipedia.org']) assert.ok(!blockedUrl(u), u);
+  const { pc } = makePc();
+  assert.strictEqual((await pc.openSite('hdfcbank.com')).code, 'not_allowed');
+  assert.ok(blockedSearch('sbi net banking login') && blockedSearch('phonepe password reset'));
+  for (const q of ['pay commission 2026', 'x axis y axis graph', 'kite festival Sankranti', 'hdfc bank ifsc guntur', 'home loan interest']) assert.ok(!blockedSearch(q), q);
+});
+
 test('apps: names, aliases, near misses; banking apps refused', async () => {
   assert.strictEqual(matchApp(APPS, 'chrome').app.name, 'Google Chrome');
   assert.strictEqual(matchApp(APPS, 'Notepad').app.name, 'Notepad', 'exact beats Notepad++');
@@ -69,6 +81,7 @@ test('apps: names, aliases, near misses; banking apps refused', async () => {
   assert.strictEqual((await pc.openApp('YONO SBI')).code, 'not_allowed');
   assert.strictEqual((await pc.openApp('బ్యాంక్ app')).code, 'not_allowed');
   const nf = await pc.openApp('Photoshop'); assert.strictEqual(nf.code, 'not_found');
+  assert.strictEqual((await pc.openApp('uninstall')).code, 'not_found', 'uninstall entries are never offered');
   const yt = await pc.openApp('youtube'); assert.ok(yt.ok && opened.includes('https://www.youtube.com'), 'a site name falls back to the website');
   assert.ok(blocked('Google Pay') && blocked('net banking') && !blocked('Spotify') && !blocked('Display settings'));
 });
@@ -80,6 +93,7 @@ test('close app: graceful close of matching windows, never Jarvis PC itself', as
   assert.deepStrictEqual(helper.calls.filter((c) => c[0] === 'close').map((c) => c[1].pid), [11, 12]);
   assert.strictEqual((await pc.closeApp('Jarvis PC')).code, 'not_found');
   assert.strictEqual((await pc.closeApp('excel')).code, 'not_found');
+  assert.strictEqual((await pc.closeApp('c')).code, 'not_found', 'one letter never closes "c…" apps');
 });
 
 test('sites, search and YouTube first video', async () => {
@@ -106,12 +120,17 @@ test('files: found by name words and kind, newest first; programs never opened',
   const mk = (rel, ageMin) => { const p = path.join(root, rel); fs.writeFileSync(p, 'x'); const t = (Date.now() - ageMin * 60e3) / 1000; fs.utimesSync(p, t, t); };
   mk('Docs/bike insurance 2026.pdf', 5); mk('Docs/deep/Bike-Insurance-old.pdf', 500); mk('Docs/bike photo.jpg', 1);
   mk('node_modules/bike insurance.pdf', 0); mk('Docs/bike insurance setup.exe', 0);
-  const { pc, opened } = makePc({ roots: [root] });
+  const shown = [];
+  const { pc, opened } = makePc({ roots: [root], showInFolder: (p) => shown.push(p) });
   const r = await pc.findFiles('Bike insurance', 'pdf');
   assert.ok(r.ok); assert.deepStrictEqual(r.data.files.map((f) => f.name), ['bike insurance 2026.pdf', 'Bike-Insurance-old.pdf'], 'words match inside names, any case; newest first; node_modules skipped');
   const all = await pc.findFiles('bike');
   assert.deepStrictEqual(all.data.files.map((f) => f.name), ['bike insurance setup.exe', 'bike photo.jpg', 'bike insurance 2026.pdf', 'Bike-Insurance-old.pdf']);
   assert.strictEqual((await pc.openFound(1)).code, 'not_allowed', '.exe is never opened');
+  assert.ok(shown.pop().endsWith('bike insurance setup.exe'), '…its folder is shown instead');
+  const { canOpen } = require('../src/main/pc');
+  for (const n of ['a.url', 'a.website', 'a.appref-ms', 'a.py', 'a.iso', 'a.vhdx', 'a.msix', 'a.settingcontent-ms', 'a.lnk', 'a.exe']) assert.ok(!canOpen(n), n);
+  for (const n of ['a.pdf', 'A.JPG', 'a.docx', 'a.mp4', 'a.zip']) assert.ok(canOpen(n), n);
   assert.ok((await pc.openFound(2)).ok); assert.ok(opened.pop().endsWith('bike photo.jpg'));
   assert.strictEqual((await pc.openFound(9)).ok, false);
   assert.strictEqual((await pc.findFiles('zzzz-nothing')).code, 'not_found');
@@ -137,11 +156,19 @@ test('screen: banking / payment / password windows are never sent', async () => 
   state.front = { name: 'PhonePe', title: 'PhonePe', pid: 4 }; assert.strictEqual((await pc.screenSafe()).code, 'not_allowed');
   state.front = { name: 'chrome', title: 'Sign in - Google Accounts', pid: 5 }; assert.strictEqual((await pc.screenSafe()).code, 'not_allowed');
   state.front = { name: 'chrome', title: 'Enter OTP', pid: 5 }; assert.strictEqual((await pc.screenSafe()).code, 'not_allowed');
+  state.front = { name: 'notepad', title: 'notes.txt - Notepad', pid: 20 };
+  assert.ok((await pc.screenSafe()).ok);
+  state.extraWindows = [{ name: 'msedge', pid: 30, title: 'ICICI Bank - Login' }];
+  assert.strictEqual((await pc.screenSafe()).code, 'not_allowed', 'a bank window beside / behind also stops it');
+  state.extraWindows = [{ name: 'Bitwarden', pid: 31, title: 'Bitwarden' }];
+  assert.strictEqual((await pc.screenSafe()).code, 'not_allowed', 'password managers too');
 });
 
 test('yes-gate: only his later yes; never the model alone', () => {
   let t = 1000; const g = new Gate(() => t);
-  assert.ok(isYes('అవును చేయి') && isYes('ok') && isYes('సరే Jarvis') && !isYes('వద్దు') && !isYes('no, cancel') && !isYes('ఏంటి?'));
+  assert.ok(isYes('అవును చేయి') && isYes('ok') && isYes('సరే Jarvis') && isYes('yes, shutdown') && isYes('హా, ఆపేయ్'));
+  for (const t of ['వద్దు', 'no, cancel', 'ఏంటి?', 'notepad ఓపెన్ చేయి', 'youtube లో పాట పెట్టు', 'నాకు సహాయం కావాలి', 'హాయ్', 'ok కానీ ముందు notepad తెరువు', 'అవును కాదు'])
+    assert.ok(!isYes(t), t);
   const q = g.request('shutdown', true, 5, 'window', 'shutdown చేయి');   // model says confirmed on the FIRST turn
   assert.notStrictEqual(q, 'go', 'confirmed on the same turn is not enough');
   assert.notStrictEqual(g.request('shutdown', true, 6, 'window', 'ఏంటి?'), 'go', 'not a yes');
@@ -211,17 +238,43 @@ test('link: phone cmd → laptop job → locked result; ask; bad cid; before pai
   await link.handle(msg('cmd', { cid: '00112233aabbccdd', action: 'lock' }));
   assert.strictEqual(cmds.length, 0, 'no commands before hello');
   await link.handle(msg('hello', { name: 'S25', app: '1.0.275' }));
-  await link.handle(msg('cmd', { cid: '00112233aabbccdd', action: 'lock' }));
+  await link.handle(msg('cmd', { cid: '00112233aabbccdd', action: 'lock' })); await link.idle();
   const res = L.open(pk, L.DIR_TO_PHONE, posts[posts.length - 1]);
   assert.deepStrictEqual({ k: res.k, cid: res.cid, ok: res.ok, te: res.te, data: res.data }, { k: 'result', cid: '00112233aabbccdd', ok: true, te: 'ల్యాప్‌టాప్ లాక్ చేశాను.', data: { a: 1 } });
   await link.handle(msg('cmd', { cid: 'nothex', action: 'lock' }));
   assert.strictEqual(cmds.length, 1, 'bad cid ignored');
-  await link.handle(msg('ask', { cid: 'aaaaaaaaaaaaaaaa', text: 'battery ఎంత?' }));
+  await link.handle(msg('ask', { cid: 'aaaaaaaaaaaaaaaa', text: 'battery ఎంత?' })); await link.idle();
   assert.strictEqual(L.open(pk, L.DIR_TO_PHONE, posts[posts.length - 1]).te, 'సమాధానం');
-  await link.handle(msg('cmd', { cid: 'bbbbbbbbbbbbbbbb', action: 'big' }));
+  await link.handle(msg('cmd', { cid: 'bbbbbbbbbbbbbbbb', action: 'big' })); await link.idle();
   const big = L.open(pk, L.DIR_TO_PHONE, posts[posts.length - 1]);
-  assert.strictEqual(big.te.length, 600); assert.ok(!('data' in big), 'too-big data left out');
+  assert.ok(big.te.length <= 600); assert.ok(!('data' in big), 'too-big data left out');
   assert.ok(posts[posts.length - 1].length < 4000, 'fits one ntfy message');
+  const tel = link.fit('cccccccccccccccc', { ok: true, te: 'ల్యాప్‌టాప్'.repeat(200), data: { x: 'అ'.repeat(700) } });
+  assert.ok(Buffer.byteLength(JSON.stringify(tel)) * 4 / 3 + 120 <= 3800, 'Telugu text + data kept under the ntfy limit');
+});
+
+test('link: a slow phone question never holds up a lock / cancel that comes after it', async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'jpc-l3-'));
+  const crypt = { available: async () => true, encrypt: async (s) => Buffer.from('L:' + s), decrypt: async (b) => String(b).slice(2) };
+  const st = new Store(d, crypt);
+  const order = []; let release;
+  const slow = new Promise((r) => { release = r; });
+  const link = new Link({
+    fetch: async (url, opts) => { if (opts && opts.method === 'POST') return { ok: true, status: 200 }; return { ok: false, status: 503 }; },
+    secret: { get: () => st.getSecret(path.join(d, 'k.json'), 'k'), set: (v) => st.setSecret(path.join(d, 'k.json'), 'k', v) },
+    state: { read: () => ({}), write() {} }, log: quiet, emit() {}, version: '1', now: () => 1764300000000,
+    onCommand: async (m) => { if (m.k === 'ask') { await slow; order.push('ask'); } else order.push(m.action); return { ok: true, te: 'ok' }; },
+  });
+  await link.init(); const qr = await link.newPairing(); link.stop();
+  const pk = L.derive(L.parseQr(qr).K);
+  const msg = (k, f) => ({ event: 'message', id: 'n' + Math.random(), time: 1764300000, message: L.seal(pk, L.DIR_TO_PC, { v: 1, id: L.newId(), t: 1764300000, k, ...f }) });
+  await link.handle(msg('hello', { name: 'S25' }));
+  await link.handle(msg('ask', { cid: 'aaaaaaaaaaaaaaaa', text: 'long' }));
+  await link.handle(msg('cmd', { cid: 'bbbbbbbbbbbbbbbb', action: 'cancel_shutdown' }));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepStrictEqual(order, ['cancel_shutdown'], 'cancel ran while the question was still thinking');
+  release(); await link.idle();
+  assert.deepStrictEqual(order, ['cancel_shutdown', 'ask']);
 });
 
 test('helper: refuses honestly off Windows; JSON-lines protocol with a pretend PowerShell', async () => {

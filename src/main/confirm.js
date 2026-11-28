@@ -3,10 +3,18 @@
 // message than the question (the same place: window or phone), within 2 minutes. A model that sets
 // confirmed=true by itself gets the question back instead.
 
+// A yes is a SHORT reply made only of yes-words (and a few harmless words around them), e.g. "అవును",
+// "సరే చేయి", "ok Jarvis", "yes, shutdown". A normal command like "notepad ఓపెన్ చేయి" is NOT a yes.
+const YES = new Set(['అవును', 'ఔను', 'అవునవును', 'సరే', 'సర్లే', 'కానివ్వు', 'తప్పకుండా', 'హా', 'హాఁ', 'ok', 'okay', 'okk', 'yes', 'yeah', 'yep', 'sure', 'avunu', 'sare']);
+const AROUND = new Set(['jarvis', 'జార్విస్', 'anil', 'please', 'ప్లీజ్', 'చేయి', 'చెయ్', 'చేసెయ్', 'చేసేయ్', 'చేసేయి', 'go', 'ahead', 'do', 'it',
+  'ఆపేయ్', 'ఆపేయి', 'ఆపెయ్', 'పెట్టు', 'పెట్టేయ్', 'shutdown', 'restart', 'sleep', 'ల్యాప్‌టాప్', 'లాప్‌టాప్', 'laptop', 'ఇప్పుడే', 'now']);
 function isYes(t) {
-  const s = String(t || '').toLowerCase();
-  if (/వద్దు|కాదు|ఆగు|రద్దు|\bno\b|\bnot\b|don'?t|cancel/.test(s)) return false;
-  return /అవును|ఔను|సరే|చేయి|చెయ్|కానివ్వు|హా|ఆపేయ్|ఆపేయి|పెట్టు|\bok\b|okay|\byes\b|yeah|\byep\b|\bsure\b|go ahead/.test(s);
+  const s = String(t || '').toLowerCase().replace(/[.,!?।"'“”‘’()\-]+/g, ' ').trim();
+  if (!s) return false;
+  const words = s.split(/\s+/);
+  if (words.length > 5) return false;
+  if (words.some((w) => ['వద్దు', 'కాదు', 'ఆగు', 'రద్దు', 'no', 'not', 'dont', "don't", 'cancel', 'stop'].includes(w))) return false;
+  return words.some((w) => YES.has(w)) && words.every((w) => YES.has(w) || AROUND.has(w));
 }
 
 class Gate {

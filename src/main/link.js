@@ -22,7 +22,11 @@ class Link {
     this.st = Object.assign({ status: 'none', phoneName: '', pairedAt: 0, lastId: '' }, deps.state.read() || {});
     this.K = null; this.keys = null;
     this.stopped = true; this.ctl = null; this.backoff = 2000; this.timer = null; this.wake = null; this.gen = 0;
+    this.jobs = new Set(); this.askChain = Promise.resolve();
   }
+
+  // Waits until every phone job that has started is answered (used by tests).
+  async idle() { while (this.jobs.size) await Promise.all([...this.jobs]); }
 
   // Loads the locked key (if any). Call once before start().
   async init() {
@@ -69,6 +73,17 @@ class Link {
     this.d.log.info(`link: forgotten (${why})`);
   }
 
+  // A result that fits one ntfy message (≤ 4096 bytes after locking): data first, then the text, gets shorter.
+  fit(cid, r) {
+    const out = { cid, ok: !!(r && r.ok), te: String((r && r.te) || '').slice(0, 600) };
+    if (r && r.code) out.code = String(r.code);
+    if (r && r.data) { const j = JSON.stringify(r.data); if (j.length <= 1500) out.data = r.data; }
+    const size = () => Buffer.byteLength(JSON.stringify(out), 'utf8') * 4 / 3 + 120;   // base64 + IV / tag / envelope
+    if (size() > 3800) delete out.data;
+    while (size() > 3800 && out.te.length > 40) out.te = out.te.slice(0, Math.floor(out.te.length * 0.8)) + '…';
+    return out;
+  }
+
   // ---------- sending ----------
   async send(kind, fields) {
     if (!this.keys) throw new Error('not paired');
@@ -111,13 +126,17 @@ class Link {
       const cid = typeof obj.cid === 'string' && /^[0-9a-f]{16}$/.test(obj.cid) ? obj.cid : null;
       if (!cid) { this.d.log.warn(`link: ${obj.k} without a good cid (ignored)`); return; }
       this.d.emit('link-cmd', { k: obj.k, action: obj.action || '' });
-      let r;
-      try { r = this.d.onCommand ? await this.d.onCommand(obj) : { ok: false, code: 'unknown', te: 'ఈ పని ఇంకా రాలేదు.' }; }
-      catch (e) { r = { ok: false, code: 'failed', te: 'ల్యాప్‌టాప్‌లో ఆ పని కాలేదు.' }; this.d.log.warn('link: command failed ' + e.message); }
-      const out = { cid, ok: !!(r && r.ok), te: String((r && r.te) || '').slice(0, 600) };
-      if (r && r.code) out.code = String(r.code);
-      if (r && r.data) { const j = JSON.stringify(r.data); if (j.length <= 1500) out.data = r.data; }
-      await this.sendSafe('result', out);
+      // Jobs run beside the stream, never inside it: a long brain question must not hold up a "lock" or a
+      // "cancel_shutdown" that comes after it. Brain questions (ask) still take turns among themselves.
+      const run = async () => {
+        let r;
+        try { r = this.d.onCommand ? await this.d.onCommand(obj) : { ok: false, code: 'unknown', te: 'ఈ పని ఇంకా రాలేదు.' }; }
+        catch (e) { r = { ok: false, code: 'failed', te: 'ల్యాప్‌టాప్‌లో ఆ పని కాలేదు.' }; this.d.log.warn('link: command failed ' + e.message); }
+        await this.sendSafe('result', this.fit(cid, r));
+      };
+      const job = obj.k === 'ask' ? (this.askChain = this.askChain.then(run, run)) : run();
+      this.jobs.add(job);
+      job.catch(() => {}).finally(() => this.jobs.delete(job));
     } else if (obj.k === 'bye') {
       await this.forget('the phone said bye');
       this.d.emit('link-bye', {});

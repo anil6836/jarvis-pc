@@ -273,6 +273,7 @@
   // ---------- start ----------
   (async function init() {
     ST = await J.state(); S = ST.settings; update = ST.update; linkSt = ST.link || linkSt;
+    if (ST.power) powerBar(ST.power);
     banner(); chips(); setStatus('idle');
     await reloadChat();
     await ensureMic();

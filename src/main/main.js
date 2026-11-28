@@ -74,7 +74,7 @@ function start() {
     if (!(await crypt.available())) log.error('Windows lock (safeStorage) not available: keys cannot be saved');
     chat = readJson(CHAT_FILE, []).slice(-60);
     helper = new WinHelper({ script: HELPER_PS, log });
-    pc = new Pc({ helper, openExternal: (u) => shell.openExternal(u), openPath: (p) => shell.openPath(p), fetch: fetchFn, log, home: os.homedir(), fsp: fs.promises });
+    pc = new Pc({ helper, openExternal: (u) => shell.openExternal(u), openPath: (p) => shell.openPath(p), showInFolder: (p) => shell.showItemInFolder(p), fetch: fetchFn, log, home: os.homedir(), fsp: fs.promises });
 
     link = new Link({
       fetch: fetchFn,
@@ -106,6 +106,7 @@ function start() {
   });
 
   app.on('before-quit', () => { quitting = true; });
+  // quitting Jarvis PC also drops a pending shutdown countdown (nothing happens then)
   app.on('will-quit', () => { globalShortcut.unregisterAll(); if (link) link.stop(); if (helper) helper.stop(); log.info('Jarvis PC stopped'); });
   app.on('window-all-closed', () => { /* stays in the tray */ });
 
@@ -257,12 +258,31 @@ function start() {
   // ---------- phase 2: running the laptop ----------
   const POWER_Q = {
     sleep: 'Anil, ల్యాప్‌టాప్‌ని sleep లో పెట్టమంటారా?',
-    shutdown: 'Anil, ల్యాప్‌టాప్‌ని ఆపేయమంటారా (shutdown)? ఆపే ముందు 60 సెకన్లు టైమ్ ఉంటుంది.',
-    restart: 'Anil, ల్యాప్‌టాప్‌ని restart చేయమంటారా? ముందు 60 సెకన్లు టైమ్ ఉంటుంది.',
+    shutdown: 'Anil, ల్యాప్‌టాప్‌ని ఆపేయమంటారా (shutdown)? ఆపే ముందు 60 సెకన్లు టైమ్ ఉంటుంది; సేవ్ చేయని పని ఉంటే Windows అడుగుతుంది.',
+    restart: 'Anil, ల్యాప్‌టాప్‌ని restart చేయమంటారా? ముందు 60 సెకన్లు టైమ్ ఉంటుంది; సేవ్ చేయని పని ఉంటే Windows అడుగుతుంది.',
   };
   const gate = new Gate();   // a sleep / shutdown / restart waiting for his yes
 
   function runWin(cmd, args) { return new Promise((res) => execFile(cmd, args, { windowsHide: true }, (err) => res(err))); }
+
+  // Shutdown / restart: Jarvis PC's own 60 s countdown (cancellable), then a NORMAL Windows shutdown
+  // (shutdown /t 0, no force: apps with unsaved work still ask). "shutdown /t 60" would force-close apps.
+  let powerJob = null;
+  function startCountdown(action) {
+    if (powerJob) clearTimeout(powerJob.timer);
+    const until = Date.now() + 60e3;
+    powerJob = {
+      action, until,
+      timer: setTimeout(async () => {
+        powerJob = null; send('power', null);
+        log.info(`pc: ${action} now`);
+        const err = await runWin('shutdown.exe', [action === 'shutdown' ? '/s' : '/r', '/t', '0']);
+        if (err) log.warn(`pc: ${action} refused by Windows: ${err.message}`);
+      }, 60e3),
+    };
+    send('power', { action, until });
+    notify(`⏻ 60 సెకన్లలో ల్యాప్‌టాప్ ${action === 'shutdown' ? 'ఆగిపోతుంది' : 'restart అవుతుంది'}. ఆపాలంటే Jarvis PC లో ❌ రద్దు లేదా "shutdown ఆపు".`);
+  }
 
   async function doPower(action) {
     if (process.platform !== 'win32') return { ok: false, te: 'ఈ పని Windows లో మాత్రమే.' };
@@ -272,21 +292,31 @@ function start() {
       return err ? { ok: false, te: 'లాక్ కాలేదు.' } : { ok: true, te: 'ల్యాప్‌టాప్ లాక్ చేశాను.' };
     }
     if (action === 'cancel') {
-      const err = await runWin('shutdown.exe', ['/a']);
+      if (powerJob) {
+        clearTimeout(powerJob.timer); const was = powerJob.action; powerJob = null; send('power', null);
+        log.info(`pc: ${was} cancelled`);
+        return { ok: true, te: `సరే, ${was === 'shutdown' ? 'shutdown' : 'restart'} ఆపేశాను.` };
+      }
+      const err = await runWin('shutdown.exe', ['/a']);   // also stops one Windows itself had planned
       send('power', null);
-      log.info('pc: shutdown cancel' + (err ? ' (none was waiting)' : ''));
+      log.info('pc: shutdown cancel' + (err ? ' (none was waiting)' : ' (a Windows one)'));
       return err ? { ok: false, te: 'ఆపడానికి ఏ shutdown / restart ఎదురుచూడటం లేదు.' } : { ok: true, te: 'సరే, shutdown / restart ఆపేశాను.' };
     }
     if (action === 'sleep') {
       log.info('pc: sleep in 6 s');
-      setTimeout(() => { helper.call('sleep', {}, 15e3).catch((e) => log.warn('pc: sleep ' + e.message)); }, 6000);
-      return { ok: true, te: 'సరే Anil, కొన్ని సెకన్లలో sleep లోకి వెళ్తుంది.' };
+      setTimeout(() => {
+        // One-off PowerShell (it only returns after waking). Laptops with Modern Standby may refuse: then screen off.
+        execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "Add-Type -AssemblyName System.Windows.Forms; if ([System.Windows.Forms.Application]::SetSuspendState('Suspend', $false, $false)) { exit 0 } else { exit 3 }"], { windowsHide: true }, (err) => {
+          if (err && err.code === 3) { log.warn('pc: this laptop refused sleep; turning the screen off instead'); helper.call('screen_off', {}).catch((e) => log.warn('pc: screen off ' + e.message)); }
+          else if (err) log.warn('pc: sleep ' + err.message);
+          else log.info('pc: back from sleep');
+        });
+      }, 6000);
+      return { ok: true, te: 'సరే Anil, కొన్ని సెకన్లలో sleep లోకి వెళ్తుంది (ఈ ల్యాప్‌టాప్ sleep ఒప్పుకోకపోతే స్క్రీన్ ఆఫ్ చేస్తాను).' };
     }
     if (action === 'shutdown' || action === 'restart') {
-      const err = await runWin('shutdown.exe', [action === 'shutdown' ? '/s' : '/r', '/t', '60', '/c', 'Jarvis PC: 60 సెకన్లలో ' + (action === 'shutdown' ? 'ఆగిపోతుంది' : 'restart అవుతుంది') + '. ఆపాలంటే "Jarvis, shutdown ఆపు".']);
-      if (err) { log.warn('pc: ' + action + ' ' + err.message); return { ok: false, te: 'Windows ఒప్పుకోలేదు, ' + action + ' కాలేదు.' }; }
-      log.info(`pc: ${action} in 60 s`);
-      send('power', { action, until: Date.now() + 60e3 });
+      startCountdown(action);
+      log.info(`pc: ${action} in 60 s (own countdown)`);
       return { ok: true, te: action === 'shutdown' ? 'సరే, 60 సెకన్లలో ల్యాప్‌టాప్ ఆగిపోతుంది. ఆపాలంటే "shutdown ఆపు" అనండి.' : 'సరే, 60 సెకన్లలో restart అవుతుంది. ఆపాలంటే "shutdown ఆపు" అనండి.' };
     }
     return { ok: false, te: 'ఆ పని అర్థం కాలేదు.' };
@@ -417,6 +447,7 @@ function start() {
       settings: store.get(), keys: store.keysHave(), version: VERSION, dataDir: DATA,
       link: link ? link.status() : { status: 'none' }, update: lastUpdate, lockOk: await crypt.available(),
       hotkey: 'Ctrl+Alt+J', voices: { openai: ai.OPENAI_VOICES, gemini: ai.GEMINI_VOICES },
+      power: powerJob ? { action: powerJob.action, until: powerJob.until } : null,
     }));
 
     handle('settings:save', (partial) => {

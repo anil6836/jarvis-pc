@@ -27,7 +27,7 @@ class WinHelper {
         if (m.id === 0 && m.ok) { clearTimeout(startTimer); this.o.log.info('helper: ready'); resolve(); return; }
         const w = this.wait.get(m.id);
         if (!w) return;
-        this.wait.delete(m.id); clearTimeout(w.t);
+        this.wait.delete(m.id); if (w.t) clearTimeout(w.t);
         if (m.ok) w.res(m.data || {}); else w.rej(new Error(m.error || 'failed'));
       });
       let errText = '';
@@ -35,24 +35,39 @@ class WinHelper {
       p.on('exit', (code) => {
         clearTimeout(startTimer);
         this.o.log.warn(`helper: stopped (code ${code})${errText ? ' ' + errText.replace(/\s+/g, ' ').slice(0, 300) : ''}`);
-        for (const [, w] of this.wait) { clearTimeout(w.t); w.rej(new Error('helper stopped')); }
+        for (const [, w] of this.wait) { if (w.t) clearTimeout(w.t); w.rej(new Error('helper stopped')); }
         this.wait.clear(); this.p = null; this.ready = null;
         reject(new Error('helper stopped'));
       });
-      p.on('error', (e) => { this.o.log.warn('helper: ' + e.message); });
+      p.on('error', (e) => {   // e.g. powershell.exe not found: "exit" may never come, so settle here
+        clearTimeout(startTimer);
+        this.o.log.warn('helper: ' + e.message);
+        for (const [, w] of this.wait) { if (w.t) clearTimeout(w.t); w.rej(e); }
+        this.wait.clear(); this.p = null; this.ready = null;
+        reject(e);
+      });
+      if (p.stdin && p.stdin.on) p.stdin.on('error', (e) => this.o.log.warn('helper stdin: ' + e.message));
     });
     return this.ready;
   }
 
+  // The time limit covers starting the helper too (first call: PowerShell + C# compile, a few seconds).
   async call(cmd, args, ms) {
-    await this.start();
-    const id = ++this.seq;
-    return new Promise((res, rej) => {
-      const t = setTimeout(() => { this.wait.delete(id); rej(new Error(`${cmd}: no answer`)); }, ms || 10e3);
-      this.wait.set(id, { res, rej, t });
-      try { this.p.stdin.write(JSON.stringify({ id, cmd, args: args || {} }) + '\n'); }
-      catch (e) { clearTimeout(t); this.wait.delete(id); rej(e); }
-    });
+    const limit = (ms || 10e3) + (this.ready ? 0 : 25e3);
+    let timer;
+    const timeout = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`${cmd}: no answer`)), limit); });
+    timeout.catch(() => {});
+    try {
+      await Promise.race([this.start(), timeout]);
+      const id = ++this.seq;
+      const answer = new Promise((res, rej) => {
+        this.wait.set(id, { res, rej, t: null });
+        try { this.p.stdin.write(JSON.stringify({ id, cmd, args: args || {} }) + '\n'); }
+        catch (e) { this.wait.delete(id); rej(e); }
+      });
+      answer.catch(() => {});   // if the time limit wins, a later "helper stopped" must not become an unhandled error
+      return await Promise.race([answer, timeout]).finally(() => this.wait.delete(id));
+    } finally { clearTimeout(timer); }
   }
 
   stop() { if (this.p) { try { this.p.stdin.end(); this.p.kill(); } catch { /* */ } } }

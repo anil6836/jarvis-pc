@@ -4,8 +4,14 @@
 // sending or posting anything. Sleep / shutdown / restart only after Anil says yes (see main.js confirm).
 const path = require('node:path');
 
-const BLOCK = /\b(bank|banking|netbanking|net banking|pay|payment|payments|upi|phonepe|phone pe|paytm|gpay|google pay|bhim|wallet|yono|sbi|hdfc|icici|axis|kotak|canara|baroda|pnb|idfc|indusind|federal bank|credit card|loan|demat|zerodha|kite|groww|upstox|angel one|trading|crypto|binance|wazirx|coinswitch|cred|mobikwik|amazon pay|razorpay)\b/i;
-const SECRET_SCREEN = /password|passcode|\botp\b|\bpin\b|sign[ -]?in|log[ -]?in|పాస్‌?వర్డ్|ఓటీపీ/i;
+// Apps and window titles: whole words (so "Spotify" or "Display" never match).
+const BLOCK = /\b(bank|banking|netbanking|net banking|pay|payment|payments|upi|phonepe|phone pe|paytm|gpay|google pay|bhim|wallet|yono|sbi|hdfc|icici|axis bank|axis mobile|kotak|canara|baroda|pnb|idfc|indusind|federal bank|credit card|loan|demat|zerodha|groww|upstox|angel one|crypto|binance|wazirx|coinswitch|cred|mobikwik|amazon pay|razorpay|paypal|bharatpe|freecharge|navi)\b/i;
+// Web addresses: host names are written joined-up (hdfcbank.com, onlinesbi.sbi), so no word edges here.
+const BLOCK_HOST = /bank|banking|hdfc|icici|sbi|axis|kotak|canara|baroda|pnbindia|idfc|indusind|federal|yono|paytm|phonepe|paypal|bharatpe|freecharge|mobikwik|razorpay|upi|bhimupi|npci|zerodha|groww|upstox|angelone|binance|wazirx|coinswitch|cred\.club|policybazaar\.com\/pay/i;
+const BLOCK_URL_PATH = /pay\.google|wallet\.google|amazon\.[a-z.]+\/(gp\/sva|pay|amazonpay)|\/netbanking|\/upi/i;
+// Searches: only when it is about logging in / paying with a bank or payment app.
+const SEARCH_BLOCK = /(bank|sbi|hdfc|icici|axis|kotak|paytm|phonepe|gpay|google pay|upi|paypal|బ్యాంక్|బ్యాంకు).*(login|log in|sign in|netbanking|net banking|password|otp|pin|లాగిన్|పాస్‌?వర్డ్)|(login|log in|sign in|netbanking|net banking|password|otp|లాగిన్).*(bank|sbi|hdfc|icici|axis|kotak|paytm|phonepe|gpay|upi|paypal|బ్యాంక్)/i;
+const SECRET_SCREEN = /password|passcode|\botp\b|\bpin\b|sign[ -]?in|log[ -]?in|పాస్‌?వర్డ్|ఓటీపీ|bitwarden|keepass|lastpass|1password|dashlane|vault|authenticator/i;
 
 const APP_ALIAS = {
   chrome: 'google chrome', 'google chrome': 'google chrome', edge: 'microsoft edge', browser: 'microsoft edge',
@@ -28,13 +34,20 @@ const KINDS = {
   pdf: ['pdf'], document: ['doc', 'docx', 'odt', 'txt', 'rtf', 'md'], excel: ['xls', 'xlsx', 'csv', 'ods'],
   music: ['mp3', 'wav', 'm4a', 'flac', 'aac', 'ogg'], slides: ['ppt', 'pptx', 'odp'], zip: ['zip', 'rar', '7z'],
 };
-const NEVER_OPEN = /\.(exe|msi|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|scr|com|lnk|reg|hta|jar|cpl|msc|dll|sys)$/i;
+// Only these file types are opened from a search (photos, videos, documents, music, slides, zip).
+// Anything else (programs, scripts, shortcuts, disk images …) is shown in its folder instead.
+const OPEN_OK = new Set(Object.values(KINDS).flat());
+function canOpen(name) { return OPEN_OK.has(path.extname(String(name)).slice(1).toLowerCase()); }
 const SKIP_DIRS = new Set(['node_modules', '.git', '$recycle.bin', 'system volume information', 'appdata', 'windows', 'program files', 'program files (x86)', 'programdata', '.cache', '.gradle', '.android', '.jdks']);
 
 function norm(s) { return String(s || '').toLowerCase().replace(/\s+/g, ' ').trim(); }
 function squash(s) { return norm(s).replace(/[^a-z0-9\u0C00-\u0C7F]/g, ''); }
-const BLOCK_TE = /బ్యాంక్|బ్యాంకు|పేమెంట్|చెల్లింపు|ఫోన్‌?పే|పేటీఎం|గూగుల్ ?పే|యూపీఐ|వాలెట్|లోన్|ట్రేడింగ్/;
+const BLOCK_TE = /బ్యాంక్|బ్యాంకు|పేమెంట్|చెల్లింపు|ఫోన్‌?పే|పేటీఎం|గూగుల్ ?పే|యూపీఐ|వాలెట్/;
 function blocked(s) { const t = String(s || ''); return BLOCK.test(t) || BLOCK_TE.test(t); }
+function blockedUrl(u) {
+  try { const x = new URL(u); return BLOCK_HOST.test(x.hostname) || BLOCK_URL_PATH.test(x.hostname + x.pathname); } catch { return true; }
+}
+function blockedSearch(q) { return SEARCH_BLOCK.test(String(q || '')); }
 
 // Best Start-menu match for a spoken / typed app name. Returns {app, score} or null.
 function matchApp(apps, wanted) {
@@ -93,7 +106,7 @@ class Pc {
     const now = this.d.now ? this.d.now() : Date.now();
     if (!this.apps || now - this.appsAt > 10 * 60e3) {
       const r = await this.d.helper.call('apps', {}, 20e3);
-      this.apps = (r.apps || []).filter((a) => a && a.name && a.id);
+      this.apps = (r.apps || []).filter((a) => a && a.name && a.id && !/uninstall|remove|setup|installer|అన్‌?ఇన్‌?స్టాల్/i.test(a.name));
       this.appsAt = now;
     }
     return this.apps;
@@ -123,7 +136,8 @@ class Pc {
     const pn = squash(procAlias[w] || w);
     const r = await this.d.helper.call('windows', {});
     const list = (r.windows || []).filter((x) => !/jarvis pc|electron/i.test(x.name + ' ' + x.title));
-    const hits = list.filter((x) => squash(x.name) === pn || squash(x.name).startsWith(pn) || (ws.length >= 3 && squash(x.title).includes(ws)));
+    const short = pn.length < 4;   // "c", "app": only an exact process name, never "starts with"
+    const hits = list.filter((x) => squash(x.name) === pn || (!short && (squash(x.name).startsWith(pn) || (ws.length >= 4 && squash(x.title).includes(ws)))));
     if (!hits.length) return { ok: false, code: 'not_found', te: `"${name}" ఇప్పుడు తెరిచి లేదు.` };
     for (const h of hits.slice(0, 6)) { try { await this.d.helper.call('close', { pid: h.pid }); } catch (e) { this.d.log.warn('pc: close ' + e.message); } }
     this.d.log.info(`pc: asked ${hits.length} window(s) to close (${hits[0].name})`);
@@ -133,7 +147,7 @@ class Pc {
   async openSite(site) {
     const url = siteUrl(site);
     if (!url) return { ok: false, te: 'ఆ site చిరునామా అర్థం కాలేదు.' };
-    if (blocked(url) || blocked(site)) return { ok: false, code: 'not_allowed', te: 'బ్యాంక్ / payment sites నేను తెరవను — అవి మీరే తెరవండి.' };
+    if (blockedUrl(url) || blocked(site)) return { ok: false, code: 'not_allowed', te: 'బ్యాంక్ / payment sites నేను తెరవను — అవి మీరే తెరవండి.' };
     await this.d.openExternal(url);
     this.d.log.info(`pc: opened site ${new URL(url).hostname}`);
     return { ok: true, te: `${new URL(url).hostname.replace(/^www\./, '')} తెరిచాను.` };
@@ -142,7 +156,7 @@ class Pc {
   async search(query) {
     const q = String(query || '').trim();
     if (!q) return { ok: false, te: 'ఏమి వెతకాలో చెప్పండి.' };
-    if (blocked(q)) return { ok: false, code: 'not_allowed', te: 'బ్యాంక్ / payment విషయాలు నేను browser లో వెతకను.' };
+    if (blockedSearch(q)) return { ok: false, code: 'not_allowed', te: 'బ్యాంక్ / payment login లాంటివి నేను browser లో వెతకను — అవి మీరే చేయండి.' };
     await this.d.openExternal('https://www.google.com/search?q=' + encodeURIComponent(q));
     return { ok: true, te: `"${q}" Google లో వెతికాను — browser లో ఫలితాలు ఉన్నాయి.` };
   }
@@ -178,7 +192,7 @@ class Pc {
     const exts = kind && KINDS[kind] ? KINDS[kind] : null;
     if (!words.length && !exts) return { ok: false, te: 'ఏ file కావాలో పేరులో ఒక మాట చెప్పండి.' };
     const fsp = this.d.fsp;
-    const found = []; let seen = 0;
+    const found = []; let seen = 0; const visited = new Set();
     const start = Date.now(); const LIMIT_MS = 5000, LIMIT_ENTRIES = 80000;
     const walk = async (dir, depth) => {
       if (depth > 7 || Date.now() - start > LIMIT_MS || seen > LIMIT_ENTRIES) return;
@@ -188,11 +202,22 @@ class Pc {
         seen++;
         const lower = e.name.toLowerCase();
         const full = path.join(dir, e.name);
-        if (e.isDirectory()) {
+        let isDir = e.isDirectory(), isFile = e.isFile();
+        if (e.isSymbolicLink()) {   // OneDrive folders / files and old junctions come back as links: look once, by real path
+          try {
+            const st = await fsp.stat(full);
+            if (st.isDirectory()) {
+              const real = await fsp.realpath(full);
+              if (visited.has(real)) continue;
+              visited.add(real); isDir = true;
+            } else isFile = st.isFile();
+          } catch { continue; }
+        }
+        if (isDir) {
           if (SKIP_DIRS.has(lower) || lower.startsWith('.')) continue;
           if (/^[a-z]:\\$/i.test(dir) && lower === 'jarvis') continue;   // D:\JARVIS: his old separate project
           await walk(full, depth + 1);
-        } else if (e.isFile() && fileMatches(e.name, words, exts)) {
+        } else if (isFile && fileMatches(e.name, words, exts)) {
           let st = null; try { st = await fsp.stat(full); } catch { /* */ }
           found.push({ name: e.name, path: full, size: st ? st.size : 0, mtime: st ? st.mtimeMs : 0 });
         }
@@ -211,7 +236,10 @@ class Pc {
   async openFound(n) {
     const f = this.lastFiles[(Number(n) || 0) - 1];
     if (!f) return { ok: false, te: 'ఆ నంబర్ file లేదు. ముందు వెతకమనండి.' };
-    if (NEVER_OPEN.test(f.name)) return { ok: false, code: 'not_allowed', te: 'ఇది program / script file — భద్రత కోసం నేను తెరవను.' };
+    if (!canOpen(f.name)) {
+      if (this.d.showInFolder) this.d.showInFolder(f.path);
+      return { ok: false, code: 'not_allowed', te: 'ఈ రకం file (program / shortcut లాంటిది) భద్రత కోసం నేను తెరవను — అది ఉన్న folder మాత్రం చూపించాను.' };
+    }
     const err = await this.d.openPath(f.path);
     if (err) return { ok: false, te: `తెరవలేకపోయాను: ${err}` };
     return { ok: true, te: `${f.name} తెరిచాను.` };
@@ -262,8 +290,13 @@ class Pc {
     const s = `${f.name} ${f.title}`;
     if (blocked(s)) return { ok: false, code: 'not_allowed', te: 'ముందు బ్యాంక్ / payment window ఉంది — ఆ స్క్రీన్ నేను ఎవరికీ పంపను.' };
     if (SECRET_SCREEN.test(f.title)) return { ok: false, code: 'not_allowed', te: 'ముందు password / OTP / sign-in window ఉంది — ఆ స్క్రీన్ నేను పంపను.' };
+    // Other windows can show beside / behind it: any open bank / payment / password window = no picture at all.
+    let list = [];
+    try { list = (await this.d.helper.call('windows', {})).windows || []; } catch (e) { return { ok: false, te: 'తెరిచి ఉన్న windows చూడలేకపోయాను, అందుకే స్క్రీన్ పంపలేదు.' }; }
+    const bad = list.find((w) => !/jarvis pc/i.test(w.name + ' ' + w.title) && (blocked(`${w.name} ${w.title}`) || SECRET_SCREEN.test(w.title)));
+    if (bad) return { ok: false, code: 'not_allowed', te: 'తెరిచి ఉన్న windows లో బ్యాంక్ / payment / password window ఒకటి ఉంది — భద్రత కోసం స్క్రీన్ పంపలేదు. అది మూసి మళ్ళీ అడగండి.' };
     return { ok: true, front: f };
   }
 }
 
-module.exports = { Pc, matchApp, firstVideoId, siteUrl, blocked, fileMatches, BLOCK, SECRET_SCREEN, NEVER_OPEN, KINDS, SITES };
+module.exports = { Pc, matchApp, firstVideoId, siteUrl, blocked, blockedUrl, blockedSearch, canOpen, fileMatches, BLOCK, SECRET_SCREEN, KINDS, SITES };

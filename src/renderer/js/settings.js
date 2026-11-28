@@ -132,7 +132,7 @@
     const pmsg = line();
     const pcs = s.pc || { allowPhone: true, phonePower: false };
     body.append(sec('🛠️ ల్యాప్‌టాప్ పనులు', 'Jarvis ఈ ల్యాప్‌టాప్‌లో apps, YouTube, files, శబ్దం, వెలుగు, లాక్ చేయగలదు. Sleep / shutdown / restart మిమ్మల్ని అడిగాకే. పాస్‌వర్డ్ / OTP టైప్ చేయదు; బ్యాంక్ / payment apps తెరవదు.',
-      el('label', { class: 'check' }, (() => { const c = el('input', { type: 'checkbox' }); c.checked = pcs.allowPhone; c.onchange = () => save({ pc: { ...window.App.settings().pc, allowPhone: c.checked } }, pmsg); return c; })(), document.createTextNode('📱 ఫోన్ / ⌚ వాచ్ నుంచి ల్యాప్‌టాప్ పనులు (లాక్, పాట ఆపు, శబ్దం, apps)')),
+      el('label', { class: 'check' }, (() => { const c = el('input', { type: 'checkbox' }); c.checked = pcs.allowPhone; c.onchange = () => save({ pc: { ...window.App.settings().pc, allowPhone: c.checked } }, pmsg); return c; })(), document.createTextNode('📱 ఫోన్ / ⌚ వాచ్ నుంచి ల్యాప్‌టాప్ పనులు (లాక్, పాట ఆపు, శబ్దం, apps). ఫోన్ నుంచి అడిగితే స్క్రీన్ వివరణ, file పేర్లు కూడా ఫోన్‌కి వెళ్తాయి — తాళం వేసి, మీ ఫోన్‌కి మాత్రమే.')),
       el('label', { class: 'check' }, (() => { const c = el('input', { type: 'checkbox' }); c.checked = pcs.phonePower; c.onchange = () => save({ pc: { ...window.App.settings().pc, phonePower: c.checked } }, pmsg); return c; })(), document.createTextNode('ఫోన్ నుంచి shutdown / restart కూడా (ఫోన్ మిమ్మల్ని అడిగాకే)')),
       pmsg));
 
