@@ -16,7 +16,7 @@ const L = require('./linkcrypto');
 
 const RELAY = 'https://ntfy.sh';
 const STALL_MS = 100e3;   // ntfy sends keepalives every ~45 s; nothing for 100 s = reconnect
-const ANY_AGE = new Set(['bye', 'sync', 'show']);   // may be read late; still locked, still never twice
+const ANY_AGE = new Set(['bye', 'sync', 'show', 'put_ok']);   // may be read late; still locked, still never twice
 const FILE_MAX = 16 * 1024 * 1024;
 const WINDOW_S = 300;   // (the normal freshness window, as in linkcrypto.fresh)
 
