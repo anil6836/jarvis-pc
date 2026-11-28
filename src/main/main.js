@@ -1,8 +1,10 @@
 'use strict';
-// Jarvis PC — main process. Window, tray, hotkey, settings, AI calls, phone link.
-const { app, BrowserWindow, Tray, Menu, ipcMain, protocol, net, safeStorage, shell, globalShortcut, nativeImage, session, Notification } = require('electron');
+// Jarvis PC — main process. Window, tray, hotkey, settings, AI calls, phone link, running the laptop (phase 2).
+const { app, BrowserWindow, Tray, Menu, ipcMain, protocol, net, safeStorage, shell, globalShortcut, nativeImage, session, Notification, desktopCapturer, screen } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
+const { execFile } = require('node:child_process');
 const { dataDirFor } = require('./paths');
 
 // ---- data folder first (before anything touches app.getPath('userData')) ----
@@ -16,11 +18,15 @@ const { Store, readJson, writeAtomic } = require('./store');
 const ai = require('./ai');
 const { Link } = require('./link');
 const update = require('./update');
+const { WinHelper } = require('./winhelper');
+const { Pc } = require('./pc');
+const { Gate } = require('./confirm');
 
 const ROOT = path.join(__dirname, '..', '..');      // app root (inside app.asar when installed)
 const RENDERER = path.join(__dirname, '..', 'renderer');
 const MODELS = app.isPackaged ? path.join(process.resourcesPath, 'models') : path.join(ROOT, 'build', 'models');
 const ASSETS = path.join(__dirname, '..', 'assets');
+const HELPER_PS = app.isPackaged ? path.join(process.resourcesPath, 'ps', 'helper.ps1') : path.join(ROOT, 'build', 'ps', 'helper.ps1');
 const VERSION = app.getVersion();
 const HOTKEY = 'Control+Alt+J';
 
@@ -51,7 +57,7 @@ function start() {
     encrypt: (s) => safeStorage.encryptStringAsync(s),
     decrypt: async (b) => { const r = await safeStorage.decryptStringAsync(b); return typeof r === 'string' ? r : r.result; },
   };
-  let store = null, link = null;
+  let store = null, link = null, helper = null, pc = null;
   const CHAT_FILE = path.join(DATA, 'chat.json');
   let chat = [];   // [{role:'user'|'assistant', text, via, at}]
 
@@ -67,12 +73,15 @@ function start() {
     store = new Store(DATA, crypt);
     if (!(await crypt.available())) log.error('Windows lock (safeStorage) not available: keys cannot be saved');
     chat = readJson(CHAT_FILE, []).slice(-60);
+    helper = new WinHelper({ script: HELPER_PS, log });
+    pc = new Pc({ helper, openExternal: (u) => shell.openExternal(u), openPath: (p) => shell.openPath(p), fetch: fetchFn, log, home: os.homedir(), fsp: fs.promises });
 
     link = new Link({
       fetch: fetchFn,
       secret: { get: () => store.getSecret(path.join(DATA, 'link.key.json'), 'k'), set: (v) => store.setSecret(path.join(DATA, 'link.key.json'), 'k', v) },   // async
       state: { read: () => readJson(path.join(DATA, 'link.json'), {}), write: (o) => writeAtomic(path.join(DATA, 'link.json'), JSON.stringify(o)) },
       log, version: VERSION,
+      onCommand: (m) => phoneCommand(m),
       emit: (type, data) => {
         send(type, data);
         if (type === 'link-paired') notify(`✅ ఫోన్‌తో జత అయింది: ${data.phoneName}`);
@@ -97,7 +106,7 @@ function start() {
   });
 
   app.on('before-quit', () => { quitting = true; });
-  app.on('will-quit', () => { globalShortcut.unregisterAll(); if (link) link.stop(); log.info('Jarvis PC stopped'); });
+  app.on('will-quit', () => { globalShortcut.unregisterAll(); if (link) link.stop(); if (helper) helper.stop(); log.info('Jarvis PC stopped'); });
   app.on('window-all-closed', () => { /* stays in the tray */ });
 
   // ---------- app:// ----------
@@ -219,6 +228,183 @@ function start() {
 
   function saveChat() { try { writeAtomic(CHAT_FILE, JSON.stringify(chat.slice(-60))); } catch (e) { log.warn('chat save', e.message); } }
 
+  // ---------- one brain turn (window or phone) ----------
+  let turnNo = 0;
+  async function askBrain(text, via, source) {
+    const q = String(text || '').trim().slice(0, 4000);
+    if (!q) return { ok: false, error: 'ఖాళీ ప్రశ్న' };
+    const past = chat.filter((m) => m.role === 'user' || m.role === 'assistant').map((m) => ({ role: m.role, text: m.text }));
+    const user = { role: 'user', text: q, via: via || 'typed', at: Date.now() };
+    chat.push(user);
+    if (source === 'phone') send('chat-add', user);
+    const turn = ++turnNo;
+    const t0 = Date.now();
+    try {
+      const ctx = { ...aiCtx(), pc: (name, args) => pcTool(name, args, { turn, text: q, source }) };
+      const r = await ai.think(ctx, past, q);
+      const a = { role: 'assistant', text: r.text || '…', at: Date.now() };
+      chat.push(a); saveChat();
+      if (source === 'phone') send('chat-add', a);
+      log.info(`brain ${store.get().brain.provider}/${store.get().brain.model}: ${Date.now() - t0} ms${r.tools.length ? ' tools ' + r.tools.join(',') : ''}${source === 'phone' ? ' (from the phone)' : ''}`);
+      return { ok: true, text: a.text, ms: Date.now() - t0 };
+    } catch (e) {
+      const i = chat.lastIndexOf(user); if (i >= 0) chat.splice(i, 1);
+      log.warn('brain failed:', e.message);
+      return { ok: false, error: ai.teError(e, 'brain') };
+    }
+  }
+
+  // ---------- phase 2: running the laptop ----------
+  const POWER_Q = {
+    sleep: 'Anil, ల్యాప్‌టాప్‌ని sleep లో పెట్టమంటారా?',
+    shutdown: 'Anil, ల్యాప్‌టాప్‌ని ఆపేయమంటారా (shutdown)? ఆపే ముందు 60 సెకన్లు టైమ్ ఉంటుంది.',
+    restart: 'Anil, ల్యాప్‌టాప్‌ని restart చేయమంటారా? ముందు 60 సెకన్లు టైమ్ ఉంటుంది.',
+  };
+  const gate = new Gate();   // a sleep / shutdown / restart waiting for his yes
+
+  function runWin(cmd, args) { return new Promise((res) => execFile(cmd, args, { windowsHide: true }, (err) => res(err))); }
+
+  async function doPower(action) {
+    if (process.platform !== 'win32') return { ok: false, te: 'ఈ పని Windows లో మాత్రమే.' };
+    if (action === 'lock') {
+      const err = await runWin('rundll32.exe', ['user32.dll,LockWorkStation']);
+      log.info('pc: lock' + (err ? ' failed ' + err.message : ''));
+      return err ? { ok: false, te: 'లాక్ కాలేదు.' } : { ok: true, te: 'ల్యాప్‌టాప్ లాక్ చేశాను.' };
+    }
+    if (action === 'cancel') {
+      const err = await runWin('shutdown.exe', ['/a']);
+      send('power', null);
+      log.info('pc: shutdown cancel' + (err ? ' (none was waiting)' : ''));
+      return err ? { ok: false, te: 'ఆపడానికి ఏ shutdown / restart ఎదురుచూడటం లేదు.' } : { ok: true, te: 'సరే, shutdown / restart ఆపేశాను.' };
+    }
+    if (action === 'sleep') {
+      log.info('pc: sleep in 6 s');
+      setTimeout(() => { helper.call('sleep', {}, 15e3).catch((e) => log.warn('pc: sleep ' + e.message)); }, 6000);
+      return { ok: true, te: 'సరే Anil, కొన్ని సెకన్లలో sleep లోకి వెళ్తుంది.' };
+    }
+    if (action === 'shutdown' || action === 'restart') {
+      const err = await runWin('shutdown.exe', [action === 'shutdown' ? '/s' : '/r', '/t', '60', '/c', 'Jarvis PC: 60 సెకన్లలో ' + (action === 'shutdown' ? 'ఆగిపోతుంది' : 'restart అవుతుంది') + '. ఆపాలంటే "Jarvis, shutdown ఆపు".']);
+      if (err) { log.warn('pc: ' + action + ' ' + err.message); return { ok: false, te: 'Windows ఒప్పుకోలేదు, ' + action + ' కాలేదు.' }; }
+      log.info(`pc: ${action} in 60 s`);
+      send('power', { action, until: Date.now() + 60e3 });
+      return { ok: true, te: action === 'shutdown' ? 'సరే, 60 సెకన్లలో ల్యాప్‌టాప్ ఆగిపోతుంది. ఆపాలంటే "shutdown ఆపు" అనండి.' : 'సరే, 60 సెకన్లలో restart అవుతుంది. ఆపాలంటే "shutdown ఆపు" అనండి.' };
+    }
+    return { ok: false, te: 'ఆ పని అర్థం కాలేదు.' };
+  }
+
+  async function powerTool(a, t) {
+    const action = a && a.action;
+    if (action === 'lock') return doPower('lock');
+    if (action === 'cancel_shutdown') return doPower('cancel');
+    if (!POWER_Q[action]) return { ok: false, te: 'ఆ పని అర్థం కాలేదు.' };
+    if (t.source === 'phone' && (action === 'shutdown' || action === 'restart') && !store.get().pc.phonePower) {
+      return { ok: false, code: 'not_allowed', te: 'ఫోన్ నుంచి shutdown / restart కి Jarvis PC Settings లో అనుమతి లేదు.' };
+    }
+    // Only his own yes, in a LATER message than the question, lets it happen.
+    const g = gate.request(action, a.confirmed, t.turn, t.source, t.text);
+    if (g === 'go') { send('confirm-gone', {}); return doPower(action); }
+    if (t.source !== 'phone') send('confirm', { id: g.id, action, te: POWER_Q[action] });
+    log.info(`pc: ${action} asked first`);
+    return { ok: false, code: 'need_confirm', te: POWER_Q[action] };
+  }
+
+  function wait(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+  async function lookScreen(question) {
+    const ours = win && !win.isDestroyed() && win.isVisible() && win.isFocused() && !win.isMinimized();
+    if (ours) { win.minimize(); await wait(500); }
+    try {
+      const safe = await pc.screenSafe();
+      if (!safe.ok) return safe;
+      const d = screen.getPrimaryDisplay();
+      const scale = Math.min(1, 1600 / (d.size.width * d.scaleFactor));
+      const size = { width: Math.round(d.size.width * d.scaleFactor * scale), height: Math.round(d.size.height * d.scaleFactor * scale) };
+      const srcs = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: size });
+      const s = srcs.find((x) => String(x.display_id) === String(d.id)) || srcs[0];
+      if (!s || s.thumbnail.isEmpty()) return { ok: false, te: 'స్క్రీన్ ఫోటో తీయలేకపోయాను.' };
+      var jpeg = s.thumbnail.toJPEG(80);
+    } finally {
+      if (ours) win.restore();
+    }
+    const answer = await ai.see(aiCtx(), question, jpeg);
+    log.info(`pc: screen looked at (${Math.round(jpeg.length / 1024)} KB, not saved)`);
+    send('note', '📸 స్క్రీన్ ఫోటో ఒక్కసారి మీ మెదడుకి పంపాను (ఎక్కడా సేవ్ చేయలేదు).');
+    return { ok: true, te: answer || 'స్క్రీన్‌లో ఏమీ స్పష్టంగా కనిపించలేదు.' };
+  }
+
+  function toolError(e) {
+    const m = String(e && e.message || e);
+    if (m === 'not_windows') return { ok: false, te: 'ఈ పని Windows లో మాత్రమే.' };
+    if (e && e.code && ai.teError) return { ok: false, te: ai.teError(e, 'brain') };
+    if (/no built-in screen brightness/.test(m)) return { ok: false, te: 'ఈ స్క్రీన్ వెలుగు Windows నుంచి మార్చలేను (బయటి monitor అయితే దాని బటన్లతో మార్చండి).' };
+    return { ok: false, te: 'ఆ పని కాలేదు: ' + m.slice(0, 120) };
+  }
+
+  async function pcTool(name, a, t) {
+    log.info(`pc tool: ${name}${t.source === 'phone' ? ' (phone)' : ''}`);
+    try {
+      switch (name) {
+        case 'open_app': return await pc.openApp(a.name);
+        case 'close_app': return await pc.closeApp(a.name);
+        case 'open_website': return await pc.openSite(a.site);
+        case 'web_search': return await pc.search(a.query);
+        case 'youtube_play': return await pc.youtube(a.query);
+        case 'find_files': {
+          const r = await pc.findFiles(a.query, a.kind);
+          if (r.ok) send('files', r.data.files.map((f, i) => ({ n: i + 1, name: f.name, dir: path.dirname(f.path), size: f.size, mtime: f.mtime })));
+          return { ok: r.ok, code: r.code, te: r.te, files: r.data ? r.data.files.map((f, i) => `${i + 1}. ${f.name}`) : [] };
+        }
+        case 'open_found_file': return await pc.openFound(a.number);
+        case 'set_volume': return await pc.volume(a);
+        case 'set_brightness': return await pc.brightness(a);
+        case 'media_key': return await pc.media(a.key);
+        case 'laptop_status': return await pc.status();
+        case 'power': return await powerTool(a, t);
+        case 'look_at_screen': return await lookScreen(a.question);
+        default: return { ok: false, te: 'ఆ పని నాకు తెలియదు.' };
+      }
+    } catch (e) {
+      log.warn(`pc tool ${name} failed: ${e.message}`);
+      return toolError(e);
+    }
+  }
+
+  // phone -> laptop (W83 and "ల్యాప్‌టాప్‌కి చెప్పు"). The phone asks Anil before sleep / shutdown / restart.
+  async function phoneCommand(m) {
+    const s = store.get().pc;
+    if (!s.allowPhone) return { ok: false, code: 'not_allowed', te: 'Jarvis PC Settings లో "ఫోన్ / వాచ్ నుంచి పనులు" ఆఫ్ లో ఉంది.' };
+    if (m.k === 'ask') {
+      const r = await askBrain(String(m.text || '').slice(0, 500), 'phone', 'phone');
+      return r.ok ? { ok: true, te: r.text } : { ok: false, code: 'failed', te: r.error };
+    }
+    const a = m.args || {};
+    log.info(`phone cmd: ${m.action}`);
+    try {
+      switch (m.action) {
+        case 'status': { const r = await pc.status(); r.data = { ...(r.data || {}), app: VERSION }; return r; }
+        case 'lock': return await doPower('lock');
+        case 'cancel_shutdown': return await doPower('cancel');
+        case 'sleep': return m.confirmed === true ? await doPower('sleep') : { ok: false, code: 'need_confirm', te: POWER_Q.sleep };
+        case 'shutdown': case 'restart':
+          if (!s.phonePower) return { ok: false, code: 'not_allowed', te: 'ఫోన్ నుంచి shutdown / restart కి Jarvis PC Settings లో అనుమతి లేదు.' };
+          return m.confirmed === true ? await doPower(m.action) : { ok: false, code: 'need_confirm', te: POWER_Q[m.action] };
+        case 'volume': return await pc.volume({ level: a.to, change: a.step, mute: a.mute });
+        case 'media': return await pc.media(a.key);
+        case 'open_app': return await pc.openApp(a.name);
+        case 'close_app': return await pc.closeApp(a.name);
+        case 'youtube': return await pc.youtube(a.query);
+        case 'open_site': return await pc.openSite(a.site);
+        case 'say': {
+          const text = String(a.text || '').trim().slice(0, 200);
+          if (!text) return { ok: false, te: 'ఏమి చెప్పాలో రాలేదు.' };
+          send('phone-say', { text }); notify('📱 ' + text);
+          return { ok: true, te: 'ల్యాప్‌టాప్‌లో చెప్పాను.' };
+        }
+        default: return { ok: false, code: 'unknown', te: 'ఈ పని Jarvis PC కి ఇంకా తెలియదు (కొత్త వెర్షన్ కావాలేమో).' };
+      }
+    } catch (e) { log.warn(`phone cmd ${m.action} failed: ${e.message}`); return { ...toolError(e), code: 'failed' }; }
+  }
+
   // ---------- IPC ----------
   function registerIpc() {
     const fromUs = (e) => e.senderFrame && typeof e.senderFrame.url === 'string' && e.senderFrame.url.startsWith('app://jarvis/');
@@ -237,7 +423,7 @@ function start() {
       const s = store.save(partial || {});
       applyLogin(s);
       if (tray && tray.refreshMenu) tray.refreshMenu();
-      log.info('settings saved', JSON.stringify({ brain: s.brain, ears: s.ears, voice: s.voice, wake: s.wake, city: !!s.city, startWithWindows: s.startWithWindows }));
+      log.info('settings saved', JSON.stringify({ brain: s.brain, ears: s.ears, voice: s.voice, wake: s.wake, city: !!s.city, startWithWindows: s.startWithWindows, pc: s.pc }));
       return s;
     });
 
@@ -252,24 +438,17 @@ function start() {
     });
     handle('voices', (provider, model) => ai.voicesFor(provider, model));
 
-    handle('ask', async (text, via) => {
-      const q = String(text || '').trim().slice(0, 4000);
-      if (!q) return { ok: false, error: 'ఖాళీ ప్రశ్న' };
-      const past = chat.filter((m) => m.role === 'user' || m.role === 'assistant').map((m) => ({ role: m.role, text: m.text }));
-      chat.push({ role: 'user', text: q, via: via || 'typed', at: Date.now() });
-      const t0 = Date.now();
-      try {
-        const r = await ai.think(aiCtx(), past, q);
-        const a = r.text || '…';
-        chat.push({ role: 'assistant', text: a, at: Date.now() }); saveChat();
-        log.info(`brain ${store.get().brain.provider}/${store.get().brain.model}: ${Date.now() - t0} ms${r.tools.length ? ' tools ' + r.tools.join(',') : ''}`);
-        return { ok: true, text: a, ms: Date.now() - t0 };
-      } catch (e) {
-        chat.pop();
-        log.warn('brain failed:', e.message);
-        return { ok: false, error: ai.teError(e, 'brain') };
-      }
+    handle('ask', (text, via) => askBrain(text, via, 'window'));
+
+    handle('confirm:answer', async (id, yes) => {
+      const action = gate.answer(id);
+      if (!action) return { ok: false, te: 'ఆ ప్రశ్న పాతబడిపోయింది.' };
+      send('confirm-gone', {});
+      if (!yes) { log.info(`pc: ${action} — he said no`); return { ok: true, te: 'సరే, చేయలేదు.' }; }
+      return doPower(action);
     });
+    handle('files:open', (n) => pc.openFound(n).catch(toolError));
+    handle('power:cancel', () => doPower('cancel'));
 
     handle('hear', async (wav) => {
       const t0 = Date.now();

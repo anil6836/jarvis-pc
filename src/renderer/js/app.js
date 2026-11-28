@@ -71,12 +71,64 @@
     m.append(document.createTextNode(text));
     const meta = document.createElement('div'); meta.className = 'meta';
     const time = new Date(at || Date.now()).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
-    meta.append(el('span', (via === 'voice' ? '🎙️ ' : via === 'typed' ? '⌨️ ' : '') + time));
+    meta.append(el('span', (via === 'voice' ? '🎙️ ' : via === 'typed' ? '⌨️ ' : via === 'phone' ? '📱 ' : '') + time));
     if (role === 'assistant') {
       const r = el('button', '🔁 మళ్ళీ వినిపించు'); r.onclick = () => { stopVoice(); say(text); }; meta.append(r);
     }
     m.append(meta); box.append(m); box.scrollTop = box.scrollHeight;
   }
+  // ---------- phase 2 cards: yes / no question, files found, shutdown countdown ----------
+  let confirmCard = null;
+  function showConfirm(d) {
+    hideConfirm();
+    const box = $('chat');
+    const c = document.createElement('div'); c.className = 'msg card';
+    c.append(el('div', '⏻ ' + d.te));
+    const row = document.createElement('div'); row.className = 'cardrow';
+    const yes = el('button', '✅ అవును'); yes.className = 'btn';
+    const no = el('button', '❌ వద్దు'); no.className = 'btn dim';
+    const answer = async (v) => {
+      yes.disabled = no.disabled = true;
+      const r = await J.confirm(d.id, v);
+      addMsg(r.ok ? 'note' : 'error', r.te);
+      if (r.ok && v && S.voice.provider) say(r.te);
+    };
+    yes.onclick = () => answer(true); no.onclick = () => answer(false);
+    row.append(yes, no); c.append(row);
+    box.append(c); box.scrollTop = box.scrollHeight; confirmCard = c;
+  }
+  function hideConfirm() { if (confirmCard) { confirmCard.querySelectorAll('button').forEach((b) => { b.disabled = true; }); confirmCard = null; } }
+
+  function showFiles(list) {
+    const box = $('chat');
+    const c = document.createElement('div'); c.className = 'msg card';
+    c.append(el('div', '📂 దొరికిన files (కొత్తవి ముందు):'));
+    for (const f of list) {
+      const row = document.createElement('div'); row.className = 'filerow';
+      const b = el('button', '📄 ' + f.n + '. ' + f.name); b.className = 'linkish';
+      b.title = f.dir;
+      b.onclick = async () => { const r = await J.openFound(f.n); addMsg(r.ok ? 'note' : 'error', r.te); };
+      row.append(b, el('span', f.dir)); c.append(row);
+    }
+    box.append(c); box.scrollTop = box.scrollHeight;
+  }
+
+  let powerTimer = null;
+  function powerBar(d) {
+    const b = $('powerBar');
+    clearInterval(powerTimer);
+    if (!d) { b.className = 'banner hidden'; return; }
+    const draw = () => {
+      const left = Math.max(0, Math.round((d.until - Date.now()) / 1000));
+      b.className = 'banner power'; b.textContent = '';
+      b.append(el('b', `⏻ ${left} సెకన్లలో ల్యాప్‌టాప్ ${d.action === 'restart' ? 'restart అవుతుంది' : 'ఆగిపోతుంది'}`));
+      const c = el('button', '❌ రద్దు చేయి'); c.className = 'btn'; c.onclick = async () => { const r = await J.cancelPower(); addMsg('note', r.te); powerBar(null); };
+      b.append(document.createTextNode(' '), c);
+      if (!left) clearInterval(powerTimer);
+    };
+    draw(); powerTimer = setInterval(draw, 1000);
+  }
+
   async function reloadChat() {
     $('chat').textContent = '';
     for (const c of await J.history()) addMsg(c.role, c.text, c.via, c.at);
@@ -199,6 +251,13 @@
     else if (type === 'open-sheet') openSheet(data);
     else if (type === 'settings') App.applySettings(data);
     else if (type === 'update') { update = data; banner(); }
+    else if (type === 'confirm') showConfirm(data);
+    else if (type === 'confirm-gone') hideConfirm();
+    else if (type === 'files') showFiles(data);
+    else if (type === 'power') powerBar(data);
+    else if (type === 'note') addMsg('note', data);
+    else if (type === 'chat-add') addMsg(data.role, data.text, data.via, data.at);
+    else if (type === 'phone-say') { addMsg('note', '📱 ఫోన్ నుంచి: ' + data.text); if (S.voice.provider && !busy) { stopVoice(); say(data.text); } }
     else if (type === 'link' || type === 'link-paired' || type === 'link-bye') {
       if (data && data.status) linkSt = data; else J.link.status().then((s) => { linkSt = s; chips(); });
       chips();

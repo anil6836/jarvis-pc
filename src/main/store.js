@@ -15,6 +15,7 @@ const DEFAULTS = Object.freeze({
   speakTyped: false,                      // also speak answers to typed questions
   startWithWindows: false,
   startHidden: true,                      // when started with Windows, stay in the tray
+  pc: { allowPhone: true, phonePower: false },   // phase 2: phone / watch may run laptop jobs; shutdown / restart from the phone only if he allows
 });
 
 function clone(o) { return JSON.parse(JSON.stringify(o)); }

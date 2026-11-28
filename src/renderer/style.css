@@ -66,6 +66,13 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .msg.user { align-self: flex-end; background: rgba(47,243,208,.12); border: 1px solid rgba(47,243,208,.3); border-bottom-right-radius: 4px; }
 .msg.assistant { align-self: flex-start; background: rgba(73,217,255,.08); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
 .msg.error { align-self: flex-start; background: rgba(255,184,77,.08); border: 1px solid rgba(255,184,77,.4); color: #ffe2b8; }
+.msg.card { align-self: flex-start; background: rgba(73,217,255,.06); border: 1px solid rgba(73,217,255,.45); max-width: 90%; }
+.cardrow { display: flex; gap: 8px; margin-top: 8px; }
+.filerow { display: flex; gap: 8px; align-items: baseline; margin: 4px 0; flex-wrap: wrap; }
+.filerow span { font-family: var(--mono); font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 380px; }
+.banner.power { border-color: rgba(255,123,123,.55); background: rgba(255,123,123,.09); }
+.banner.power b { color: #ffc9c9; }
+.btn:disabled { opacity: .45; cursor: default; }
 .msg.note { align-self: center; background: transparent; border: 1px dashed var(--line); color: var(--muted); font-size: 13px; }
 .msg .meta { display: flex; gap: 8px; align-items: center; margin-top: 4px; font-size: 11.5px; color: var(--muted); font-family: var(--mono); }
 .msg .meta button { background: none; border: none; color: var(--cyan); font-size: 12px; padding: 0; }

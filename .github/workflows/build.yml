@@ -37,6 +37,9 @@ jobs:
       - name: Desk tests
         run: npm test
 
+      - name: Windows helper check (real PowerShell)
+        run: node tools/win-helper-check.js
+
       - name: Wake-word model (Vosk small English, Apache-2.0)
         shell: bash
         env:
@@ -106,6 +109,7 @@ jobs:
           }
           if (-not (Test-Path 'dist/win-unpacked/resources/models/vosk-small-en.tar.gz')) { throw 'wake-word model missing in the app' }
           if (-not (Test-Path 'dist/win-unpacked/resources/app.asar')) { throw 'app.asar missing' }
+          if (-not (Test-Path 'dist/win-unpacked/resources/ps/helper.ps1')) { throw 'Windows helper missing in the app' }
           $h = (Get-FileHash 'dist/Jarvis-PC-Setup.exe' -Algorithm SHA256).Hash.ToLower()
           "$h  Jarvis-PC-Setup.exe" | Out-File -Encoding ascii 'dist/Jarvis-PC-Setup.exe.sha256'
           Copy-Item 'sign/jarvis-pc-sign.cer' 'dist/Jarvis-PC-signing-cert.cer'

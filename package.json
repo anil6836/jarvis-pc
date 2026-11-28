@@ -42,6 +42,13 @@
         ]
       },
       {
+        "from": "build/ps",
+        "to": "ps",
+        "filter": [
+          "*.ps1"
+        ]
+      },
+      {
         "from": "NOTICE.txt",
         "to": "NOTICE.txt"
       }

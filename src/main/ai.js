@@ -70,7 +70,9 @@ function systemPrompt(now, city) {
     'అతన్ని "Anil" అని పిలువు, "సార్" అనకు. "ఒక్క నిమిషం", "చూస్తాను" లాంటి filler మాటలు వద్దు — నేరుగా జవాబు.',
     'Markdown, *, #, బుల్లెట్లు, emoji వాడకు — నీ జవాబు గొంతుతో చదవబడుతుంది.',
     'తెలియని విషయం ఊహించి చెప్పకు; తెలియదని నిజాయితీగా చెప్పు. సమయం, తేదీ, వారం, వాతావరణం కోసం tools వాడు.',
-    'ఈ మొదటి దశలో ల్యాప్‌టాప్‌ని నడపలేవు (apps తెరవడం, ఫైల్స్, వాల్యూమ్ లాంటివి తరువాతి దశలో వస్తాయి). అలా అడిగితే ఇంకా రాలేదని నిజాయితీగా చెప్పు.',
+    'నువ్వు ఈ ల్యాప్‌టాప్‌ని tools తో నడపగలవు: apps తెరవడం / మూయడం, websites, Google వెతుకు, YouTube లో పెట్టడం, files వెతికి తెరవడం, శబ్దం, స్క్రీన్ వెలుగు, పాట బటన్లు, బ్యాటరీ, లాక్, స్క్రీన్‌లో ఏముందో చూడటం. App / file పేర్లు tools కి ఇంగ్లీష్ అక్షరాల్లో ఇవ్వు. చేసిన తర్వాత tool చెప్పిన మాటను చిన్నగా చెప్పు.',
+    'Sleep / shutdown / restart: ముందు power tool ని confirmed లేకుండా పిలువు, అది ఇచ్చిన ప్రశ్ననే Anil ని అడుగు. అతను తర్వాతి మాటలో "అవును" అంటేనే confirmed=true తో మళ్ళీ పిలువు.',
+    'ఎప్పుడూ: పాస్‌వర్డ్ / OTP / PIN టైప్ చేయవు, బ్యాంక్ / payment apps లేదా sites తెరవవు, files తీసేయవు, ఎవరికీ ఏదీ పంపవు / పోస్ట్ చేయవు.',
     'పాస్‌వర్డ్, OTP, PIN, బ్యాంక్ వివరాలు ఎప్పుడూ అడగకు, చెప్పకు.',
     `ఇప్పుడు భారత సమయం: ${now.weekday}, ${now.date}, ${now.time}.`,
     city ? `Anil ఊరు (Settings): ${city}.` : 'Anil ఊరు Settings లో ఇంకా పెట్టలేదు.',
@@ -87,7 +89,7 @@ async function think(ctx, history, question) {
   if (!key) throw new AiError('nokey', `no ${provider} key`);
   const sys = systemPrompt(tools.nowText(ctx.now ? ctx.now() : new Date()), ctx.settings.city);
   const past = history.slice(-HISTORY_TURNS * 2);
-  const toolCtx = { fetch: ctx.fetch, city: ctx.settings.city, now: ctx.now };
+  const toolCtx = { fetch: ctx.fetch, city: ctx.settings.city, now: ctx.now, pc: ctx.pc };
   const used = [];
   const runTool = async (name, args) => { used.push(name); ctx.log && ctx.log.info('tool', name); return tools.run(name, args, toolCtx); };
   let text;
@@ -108,7 +110,7 @@ async function thinkOpenAI(ctx, provider, model, key, sys, past, q, runTool) {
   const messages = [{ role: 'system', content: sys }];
   for (const h of past) messages.push({ role: h.role, content: h.text });
   messages.push({ role: 'user', content: q });
-  const toolDefs = tools.DECLS.map((d) => ({ type: 'function', function: d }));
+  const toolDefs = tools.declsFor(ctx).map((d) => ({ type: 'function', function: d }));
   let withTools = true;
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
     const body = { model, messages };
@@ -142,7 +144,7 @@ async function thinkOpenAI(ctx, provider, model, key, sys, past, q, runTool) {
 }
 
 // Gemini has refused empty OBJECT parameters before: tools without inputs are sent without "parameters".
-const GEMINI_DECLS = tools.DECLS.map((d) => (Object.keys((d.parameters && d.parameters.properties) || {}).length ? d : { name: d.name, description: d.description }));
+const geminiDecls = (decls) => decls.map((d) => (Object.keys((d.parameters && d.parameters.properties) || {}).length ? d : { name: d.name, description: d.description }));
 
 async function thinkGemini(ctx, model, key, sys, past, q, runTool) {
   const contents = [];
@@ -150,7 +152,7 @@ async function thinkGemini(ctx, model, key, sys, past, q, runTool) {
   contents.push({ role: 'user', parts: [{ text: q }] });
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel(model))}:generateContent`;
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
-    const body = { systemInstruction: { parts: [{ text: sys }] }, contents, tools: [{ functionDeclarations: GEMINI_DECLS }] };
+    const body = { systemInstruction: { parts: [{ text: sys }] }, contents, tools: [{ functionDeclarations: geminiDecls(tools.declsFor(ctx)) }] };
     const j = await call(ctx.fetch, url, { method: 'POST', headers: jsonHeaders({ 'x-goog-api-key': key }), body: JSON.stringify(body) }, TIMEOUT.brain, 'gemini');
     const cand = j.candidates && j.candidates[0];
     const parts = (cand && cand.content && cand.content.parts) || [];
@@ -175,7 +177,7 @@ async function thinkAnthropic(ctx, model, key, sys, past, q, runTool) {
   const messages = [];
   for (const h of past) messages.push({ role: h.role, content: h.text });
   messages.push({ role: 'user', content: q });
-  const toolDefs = tools.DECLS.map((d) => ({ name: d.name, description: d.description, input_schema: d.parameters }));
+  const toolDefs = tools.declsFor(ctx).map((d) => ({ name: d.name, description: d.description, input_schema: d.parameters }));
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
     const body = { model, max_tokens: 1024, system: sys, messages, tools: toolDefs };
     const j = await call(ctx.fetch, 'https://api.anthropic.com/v1/messages', {
@@ -191,6 +193,37 @@ async function thinkAnthropic(ctx, model, key, sys, past, q, runTool) {
     messages.push({ role: 'user', content: results });
   }
   return '';
+}
+
+// ---------- eyes (phase 2: "ఈ స్క్రీన్‌లో ఏముంది?") ----------
+// One screen picture goes once to his chosen brain company / model; nothing is saved.
+async function see(ctx, question, jpeg) {
+  const { provider, model } = ctx.settings.brain;
+  if (!provider || !model) throw new AiError('setup', 'no brain chosen');
+  const key = await ctx.key(provider);
+  if (!key) throw new AiError('nokey', `no ${provider} key`);
+  const prompt = 'This is a picture of Anil\'s laptop screen right now. Answer his question in simple Telugu, 2-4 short sentences, no markdown. ' +
+    'Never read out passwords, OTPs, PINs, card or account numbers even if they are visible. Question: ' + String(question || 'ఈ స్క్రీన్‌లో ఏముంది?').slice(0, 300);
+  const b64 = Buffer.from(jpeg).toString('base64');
+  if (provider === 'openai' || provider === 'venice') {
+    const body = { model, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + b64 } }] }] };
+    if (provider === 'venice') body.venice_parameters = { include_venice_system_prompt: false };
+    const j = await call(ctx.fetch, `${OPENAI_URL[provider]}/chat/completions`, { method: 'POST', headers: jsonHeaders({ Authorization: `Bearer ${key}` }), body: JSON.stringify(body) }, TIMEOUT.brain, provider);
+    return clean(j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content);
+  }
+  if (provider === 'gemini') {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel(model))}:generateContent`;
+    const body = { contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: b64 } }, { text: prompt }] }] };
+    const j = await call(ctx.fetch, url, { method: 'POST', headers: jsonHeaders({ 'x-goog-api-key': key }), body: JSON.stringify(body) }, TIMEOUT.brain, 'gemini');
+    const parts = (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
+    return clean(parts.filter((p) => typeof p.text === 'string' && !p.thought).map((p) => p.text).join(''));
+  }
+  if (provider === 'anthropic') {
+    const body = { model, max_tokens: 600, messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: b64 } }, { type: 'text', text: prompt }] }] };
+    const j = await call(ctx.fetch, 'https://api.anthropic.com/v1/messages', { method: 'POST', headers: jsonHeaders({ 'x-api-key': key, 'anthropic-version': '2023-06-01' }), body: JSON.stringify(body) }, TIMEOUT.brain, 'anthropic');
+    return clean((j.content || []).filter((c) => c.type === 'text').map((c) => c.text).join(''));
+  }
+  throw new AiError('setup', `brain provider ${provider} is not supported`);
 }
 
 // ---------- ears ----------
@@ -375,6 +408,6 @@ function teError(e, what) {
 }
 
 module.exports = {
-  TIMEOUT, AiError, think, hear, speak, listModels, voicesFor, teError, speakable, pieces, pcmToWav, multipart, systemPrompt,
+  TIMEOUT, AiError, think, see, hear, speak, listModels, voicesFor, teError, speakable, pieces, pcmToWav, multipart, systemPrompt,
   OPENAI_VOICES, GEMINI_VOICES, SARVAM_TTS, SARVAM_STT, SARVAM_VOICES,
 };

@@ -3,10 +3,10 @@
 // ntfy only carries locked text: it cannot read it. The key K is made here and leaves this PC
 // ONLY inside the pairing QR on the screen. The QR is never sent to any AI.
 //
-// Phase 1 message kinds:
-//   phone -> PC : hello {name, app}   ping {}           bye {}
-//   PC -> phone : hello_ok {name, app}  pong {name, app}  bye {}
-// Later phases add cmd / result (phase 2) and sync (phase 3) on the same topics.
+// Message kinds:
+//   phone -> PC : hello {name, app}   ping {}   bye {}   cmd {cid, action, args, confirmed}   ask {cid, text}
+//   PC -> phone : hello_ok {name, app}  pong {name, app}  bye {}   result {cid, ok, te, code?, data?}
+// Phase 3 will add sync on the same topics.
 
 const os = require('node:os');
 const L = require('./linkcrypto');
@@ -106,11 +106,23 @@ class Link {
       if (this.st.status !== 'paired') { this.d.log.warn('link: ping before hello (ignored)'); return; }
       await this.sendSafe('pong', me);
       this.d.emit('link-ping', {});
+    } else if (obj.k === 'cmd' || obj.k === 'ask') {
+      if (this.st.status !== 'paired') { this.d.log.warn(`link: ${obj.k} before hello (ignored)`); return; }
+      const cid = typeof obj.cid === 'string' && /^[0-9a-f]{16}$/.test(obj.cid) ? obj.cid : null;
+      if (!cid) { this.d.log.warn(`link: ${obj.k} without a good cid (ignored)`); return; }
+      this.d.emit('link-cmd', { k: obj.k, action: obj.action || '' });
+      let r;
+      try { r = this.d.onCommand ? await this.d.onCommand(obj) : { ok: false, code: 'unknown', te: 'ఈ పని ఇంకా రాలేదు.' }; }
+      catch (e) { r = { ok: false, code: 'failed', te: 'ల్యాప్‌టాప్‌లో ఆ పని కాలేదు.' }; this.d.log.warn('link: command failed ' + e.message); }
+      const out = { cid, ok: !!(r && r.ok), te: String((r && r.te) || '').slice(0, 600) };
+      if (r && r.code) out.code = String(r.code);
+      if (r && r.data) { const j = JSON.stringify(r.data); if (j.length <= 1500) out.data = r.data; }
+      await this.sendSafe('result', out);
     } else if (obj.k === 'bye') {
       await this.forget('the phone said bye');
       this.d.emit('link-bye', {});
     } else {
-      this.d.log.info(`link: kind "${obj.k}" is for a later phase (ignored)`);
+      this.d.log.info(`link: kind "${obj.k}" is not known here (ignored)`);
     }
     this.save();
   }
