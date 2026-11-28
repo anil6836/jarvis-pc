@@ -26,6 +26,8 @@ const { Turns } = require('./turn');
 const quick = require('./quick');
 const modeltest = require('./modeltest');
 const { Sync } = require('./sync');
+const { Studio } = require('./studio');
+const { Viewers } = require('./studioview');
 
 const ROOT = path.join(__dirname, '..', '..');      // app root (inside app.asar when installed)
 const RENDERER = path.join(__dirname, '..', 'renderer');
@@ -47,6 +49,10 @@ process.on('unhandledRejection', (e) => log.error('unhandled', e));
 protocol.registerSchemesAsPrivileged([{
   scheme: 'app',
   privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
+}, {
+  // 3.2: the phone's studio pages in the viewer windows (their own session, no network; studioview.js)
+  scheme: 'jstudio',
+  privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
 }]);
 
 if (!app.requestSingleInstanceLock()) {
@@ -65,7 +71,7 @@ function start() {
     encrypt: (s) => safeStorage.encryptStringAsync(s),
     decrypt: async (b) => { const r = await safeStorage.decryptStringAsync(b); return typeof r === 'string' ? r : r.result; },
   };
-  let store = null, link = null, helper = null, pc = null, jobs = null, turns = null, sync = null;
+  let store = null, link = null, helper = null, pc = null, jobs = null, turns = null, sync = null, studio = null, viewers = null;
   const SYNC_FILE = path.join(DATA, 'sync.lock.json');   // 3.1: his notes / memories / missions / diary mirror, Windows-locked
   const CHAT_FILE = path.join(DATA, 'chat.json');
   let chat = [];   // [{role:'user'|'assistant', text, via, at}]
@@ -93,6 +99,19 @@ function start() {
       log, emit: (t, d) => send(t, d), flushDelay: 1500,
     });
     await sync.init();
+    // 3.2: 🛠️ 3D / 🎮 games / ⚡ circuits / 🔌 PCBs from the phone's studio shelf, kept here and opened big
+    studio = new Studio({
+      dir: path.join(DATA, 'studio'), fs: fs.promises, log, now: () => Date.now(), emit: (t, d) => send(t, d),
+      open: (id) => (viewers ? viewers.open(id) : false),
+      allowOpen: () => { const s = store.get(); return !s.pc || s.pc.allowPhone !== false; },
+    });
+    await studio.init();
+    viewers = new Viewers({
+      electron: { BrowserWindow, session, ipcMain, shell, screen }, studio, log, fsp: fs.promises, packaged: app.isPackaged,
+      studiosDir: path.join(__dirname, '..', 'studios'), preload: path.join(__dirname, '..', 'preload', 'viewer.js'),
+      icon: iconPath('icon.png'), saveDir: path.join(path.dirname(DATA), 'files'),
+    });
+    viewers.setup();
     turns = new Turns({
       settings: () => store.get(), aiCtx, think: ai.think, jobs, gate, doPower, send, log,
       notes: { tool: (a, args) => sync.tool(a, args), context: () => sync.context() },
@@ -109,6 +128,11 @@ function start() {
       onPhoneHello: () => sync.request(true),
       onPhoneSeen: () => sync.onPhoneSeen(),
       onForget: (why) => sync.clear(why),
+      onShow: async (m, age) => {   // (kept but not opened — late, or his switch off: a small Windows note so he knows)
+        const r = await studio.onShow(m, age);
+        if (r.ok && !r.opened) notify('🗂️ ' + r.te);
+        return r;
+      },
       emit: (type, data) => {
         send(type, data);
         if (type === 'link-paired') notify(`✅ ఫోన్‌తో జత అయింది: ${data.phoneName}`);
@@ -154,6 +178,12 @@ function start() {
       if (rel === 'vendor/vosk/vosk.js') file = voskJs;
       else if (rel.startsWith('models/')) file = inside(MODELS, rel.slice(7));
       else if (rel.startsWith('assets/')) file = inside(ASSETS, rel.slice(7));
+      else if (rel.startsWith('studio-thumb/')) {   // 3.2: a small picture of something on the studio shelf
+        const t = studio && studio.thumbOf(rel.slice(13));
+        if (!t) return new Response('not found', { status: 404 });
+        try { return new Response(await fs.promises.readFile(t.file), { headers: { 'Content-Type': t.mime, 'Cache-Control': 'no-store' } }); }
+        catch { return new Response('not found', { status: 404 }); }
+      }
       else file = inside(RENDERER, rel);
       try {
         if (!file) throw new Error('outside');
@@ -223,6 +253,7 @@ function start() {
       { label: '🎙️ ఇప్పుడే విను (Ctrl+Alt+J)', click: () => { show(); send('listen-now', {}); } },
       { label: store && store.get().wake.on ? '🔇 "Jarvis" పిలుపు ఆపు' : '🔊 "Jarvis" పిలుపు మొదలుపెట్టు', click: () => { const s = store.get(); store.save({ wake: { ...s.wake, on: !s.wake.on } }); send('settings', store.get()); tray.setContextMenu(menu()); } },
       { label: '📱 ఫోన్ జత', click: () => { show(); send('open-sheet', 'pair'); } },
+      { label: '🗂️ ఫోన్ స్టూడియో నుంచి వచ్చినవి', click: () => { show(); send('open-sheet', 'studio'); } },
       { label: '⚙️ Settings', click: () => { show(); send('open-sheet', 'settings'); } },
       { type: 'separator' },
       { label: '⏻ ఆపు (Quit)', click: () => { quitting = true; app.quit(); } },
@@ -403,6 +434,14 @@ function start() {
       const ok = await sync.request(true);
       return ok ? { ok: true, te: 'ఫోన్‌ని అడిగాను. ఫోన్‌లో Jarvis తెరిస్తే వెంటనే, లేకపోతే అరగంటలో వస్తుంది.' } : { ok: false, te: 'ఇప్పుడు ఫోన్‌కి చేరలేదు (ఇంటర్నెట్ చూడండి).' };
     });
+
+    // 3.2 studio shelf
+    handle('studio:list', () => studio.list());
+    handle('studio:open', async (id) => {
+      const ok = await viewers.open(String(id || '')).catch((e) => { log.warn('studio: open ' + e.message); return false; });
+      return ok ? { ok: true } : { ok: false, te: 'ఇది ల్యాప్‌టాప్‌లో దొరకలేదు.' };
+    });
+    handle('studio:remove', (id) => studio.remove(String(id || '')));
 
     handle('confirm:answer', async (id, yes) => {
       const action = gate.answer(id);

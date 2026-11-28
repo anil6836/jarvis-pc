@@ -1,0 +1,161 @@
+'use strict';
+// 🗂️ 3.2: the viewer windows — one per thing he opens from the phone. Each runs our viewer page (jstudio://host/viewer.html)
+// around the phone's own studio page (jstudio://workshop | games | circuit | pcb), in its own in-memory session with NO
+// network: every http / https / ws / file request is cancelled, no permissions (camera, mic, …), no downloads, no new
+// windows, no frame may go anywhere but the studio pages themselves. The AI-written code of a 3D model or a game still runs
+// only inside the stage's sandboxed frame (the phone's harness), exactly as on the phone; only our viewer page gets the small
+// bridge (preload/viewer.js). Saved pictures and factory files go to Jarvis PC's own "files" folder on D:.
+const path = require('node:path');
+const { studioFile, typeOf } = require('./studio');
+
+const BLOCK = ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*', 'file://*/*', 'ftp://*/*'];
+const SAVE_MAX = 40 * 1024 * 1024;
+const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const FOLDER = { '3d': '3D', game: 'Games', lab: 'Circuits', pcb: 'PCB' };
+
+/** A safe Windows file name for a picture / factory file, or null. Pure. */
+function safeFile(name) {
+  const ext = path.extname(String(name || '')).toLowerCase();
+  if (!['.png', '.zip', '.csv'].includes(ext)) return null;
+  let base = String(name).slice(0, -ext.length).replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').replace(/^[.\s]+|[.\s]+$/g, '').slice(0, 80);
+  if (!base) base = 'jarvis';
+  if (/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(base)) base = '_' + base;
+  return { base, ext };
+}
+
+/** May a frame inside a viewer load this address? Only the studio pages themselves. Pure. */
+function frameOk(url) {
+  let u;
+  try { u = new URL(url); } catch { return false; }
+  if (u.protocol !== 'jstudio:') return false;
+  const f = studioFile(u.host, decodeURIComponent(u.pathname));
+  return !!f && f.endsWith('.html') && u.host !== 'host';
+}
+
+class Viewers {
+  /** d: { electron: { BrowserWindow, session, ipcMain, shell, screen }, studio, log, studiosDir, preload, icon, saveDir, fsp, packaged } */
+  constructor(d) { this.d = d; this.wins = new Map(); this.saved = new Set(); this.ses = null; }
+
+  setup() {
+    const ses = this.ses = this.d.electron.session.fromPartition('jarvis-studio');   // (no "persist:": in memory only)
+    ses.protocol.handle('jstudio', (req) => this.serve(req));
+    let told = false;
+    ses.webRequest.onBeforeRequest({ urls: BLOCK }, (_det, cb) => {
+      if (!told) { told = true; this.d.log.warn('studio: a page asked for the network (blocked; viewers have none)'); }
+      cb({ cancel: true });
+    });
+    ses.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
+    ses.setPermissionCheckHandler(() => false);
+    ses.on('will-download', (e) => e.preventDefault());
+    this.ipc();
+  }
+
+  async serve(req) {
+    let u;
+    try { u = new URL(req.url); } catch { return new Response('', { status: 400 }); }
+    const rel = studioFile(u.host, decodeURIComponent(u.pathname));
+    if (!rel) return new Response('blocked', { status: 403 });
+    try {
+      const body = await this.d.fsp.readFile(path.join(this.d.studiosDir, rel));
+      // (the sealed stage has no origin of its own: it may still read these files, as on the phone)
+      return new Response(body, { headers: { 'Content-Type': typeOf(rel), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Access-Control-Allow-Origin': '*' } });
+    } catch { return new Response('not found', { status: 404 }); }
+  }
+
+  /** Opens (or brings to the front) the viewer for one thing on the laptop shelf. */
+  async open(id) {
+    for (const v of this.wins.values()) if (v.id === id && !v.win.isDestroyed()) { if (v.win.isMinimized()) v.win.restore(); v.win.show(); v.win.focus(); return true; }
+    if (!(await this.d.studio.get(id))) return false;
+    const { BrowserWindow, screen } = this.d.electron;
+    const wa = screen.getPrimaryDisplay().workArea;
+    const win = new BrowserWindow({
+      width: Math.min(1440, Math.round(wa.width * 0.9)), height: Math.min(920, Math.round(wa.height * 0.9)), minWidth: 760, minHeight: 520,
+      backgroundColor: '#07080b', title: 'Jarvis PC', icon: this.d.icon, show: false, autoHideMenuBar: true,
+      webPreferences: {
+        session: this.ses, preload: this.d.preload, sandbox: true, contextIsolation: true, nodeIntegration: false,
+        nodeIntegrationInSubFrames: false, spellcheck: false, webSecurity: true, devTools: !this.d.packaged,
+      },
+    });
+    win.removeMenu();
+    const wc = win.webContents, wcId = wc.id;
+    this.wins.set(wcId, { id, win });
+    wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+    wc.on('will-navigate', (e) => e.preventDefault());
+    wc.on('will-frame-navigate', (e) => {
+      if (e.isMainFrame || frameOk(e.url)) return;
+      e.preventDefault();
+      this.d.log.warn('studio: a frame tried to go somewhere else (stopped)');
+    });
+    wc.on('before-input-event', (e, input) => {   // (the studio frame has the keys while he plays: Jarvis PC passes the arrows on)
+      if (input.type !== 'keyDown' && input.type !== 'keyUp') return;
+      if (input.type === 'keyDown' && (input.key === 'F11' || (input.key === 'Escape' && win.isFullScreen()))) {
+        win.setFullScreen(input.key === 'F11' ? !win.isFullScreen() : false);
+        e.preventDefault();
+        return;
+      }
+      if (/^Arrow(Left|Right|Up|Down)$/.test(input.key)) wc.send('viewer:key', { key: input.key, down: input.type === 'keyDown' });
+    });
+    win.on('enter-full-screen', () => { if (!wc.isDestroyed()) wc.send('viewer:full', true); });
+    win.on('leave-full-screen', () => { if (!wc.isDestroyed()) wc.send('viewer:full', false); });
+    wc.on('render-process-gone', (_e, det) => this.d.log.warn('studio: a viewer page stopped: ' + (det && det.reason)));
+    win.on('closed', () => this.wins.delete(wcId));
+    win.once('ready-to-show', () => { win.show(); win.focus(); });
+    await win.loadURL('jstudio://host/viewer.html');
+    this.d.log.info(`studio: opened ${id} on the laptop`);
+    return true;
+  }
+
+  ipc() {
+    const { ipcMain, shell, screen } = this.d.electron;
+    const who = (e) => {
+      const v = this.wins.get(e.sender.id);
+      const f = e.senderFrame;
+      return v && f && !f.parent && typeof f.url === 'string' && f.url.startsWith('jstudio://host/') ? v : null;
+    };
+    const on = (name, fn) => ipcMain.handle(name, async (e, ...a) => {
+      const v = who(e);
+      if (!v) throw new Error('not allowed');
+      return fn(v, ...a);
+    });
+    on('viewer:item', (v) => this.d.studio.get(v.id));
+    on('viewer:save', (v, name, data, enc) => this.save(v, String(name || ''), String(data || ''), enc === 'text' ? 'text' : 'b64'));
+    on('viewer:showfile', (_v, where) => { if (this.saved.has(where)) shell.showItemInFolder(where); return true; });
+    on('viewer:full', (v, onOff) => { v.win.setFullScreen(!!onOff); return true; });
+    on('viewer:close', (v) => { v.win.close(); return true; });
+    on('viewer:pcblist', () => this.d.studio.pcbList());
+    on('viewer:pcb', async (_v, key) => {
+      if (!/^[A-Za-z0-9_-]{1,48}$/.test(String(key))) return null;
+      const r = await this.d.studio.get('pcb-' + key);
+      return r && r.item ? r.item.design : null;
+    });
+    on('viewer:screen', (v) => {
+      const k = (screen.getDisplayMatching(v.win.getBounds()) || {}).scaleFactor || 1;
+      return { xdpi: 96 * k, ydpi: 96 * k, density: k, k: 1 };
+    });
+  }
+
+  /** A picture or a factory file the page made: into files\<kind>, never over an older one. */
+  async save(v, name, data, enc) {
+    const n = safeFile(name);
+    if (!n) return { ok: false, te: 'ఈ రకం ఫైల్ సేవ్ చేయను' };
+    let buf = null;
+    if (enc === 'text') buf = Buffer.from(data, 'utf8');
+    else if (data.length <= SAVE_MAX * 1.4 && B64.test(data)) buf = Buffer.from(data, 'base64');
+    if (!buf || !buf.length || buf.length > SAVE_MAX) return { ok: false, te: 'ఫైల్ సరిగ్గా లేదు' };
+    if (n.ext === '.png' && !(buf[0] === 0x89 && buf.slice(1, 4).toString() === 'PNG')) return { ok: false, te: 'ఫోటో సరిగ్గా లేదు' };
+    if (n.ext === '.zip' && !(buf[0] === 0x50 && buf[1] === 0x4b)) return { ok: false, te: 'zip సరిగ్గా లేదు' };
+    const dir = path.join(this.d.saveDir, FOLDER[v.id.split('-')[0]] || 'Other');
+    await this.d.fsp.mkdir(dir, { recursive: true });
+    let f = path.join(dir, n.base + n.ext);
+    for (let i = 2; i < 200; i++) {
+      try { await this.d.fsp.access(f); } catch { break; }
+      f = path.join(dir, `${n.base} (${i})${n.ext}`);
+    }
+    await this.d.fsp.writeFile(f, buf);
+    this.saved.add(f);
+    this.d.log.info(`studio: saved ${path.basename(f)} (${Math.round(buf.length / 1024)} KB)`);
+    return { ok: true, where: f };
+  }
+}
+
+module.exports = { Viewers, safeFile, frameOk };

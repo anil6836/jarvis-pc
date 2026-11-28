@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('jarvis', {
   confirm: (id, yes) => inv('confirm:answer', id, yes),
   quickList: () => inv('quick:list'),
   notes: { view: () => inv('notes:view'), edit: (list, op, f) => inv('notes:edit', list, op, f), sync: () => inv('notes:sync') },
+  studio: { list: () => inv('studio:list'), open: (id) => inv('studio:open', id), remove: (id) => inv('studio:remove', id) },
   modelTest: { plan: () => inv('modeltest:plan'), run: () => inv('modeltest:run'), stop: () => inv('modeltest:stop') },
   openFound: (n) => inv('files:open', n),
   cancelPower: () => inv('power:cancel'),

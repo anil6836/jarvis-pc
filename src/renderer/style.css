@@ -169,4 +169,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .nmeta { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
 .nask { display: flex; gap: 8px; align-items: center; padding: 6px 10px; font-size: 13.5px; color: var(--warn); }
 .pendline { font-size: 13px; color: var(--warn); margin: 4px 0; }
-
+/* 🗂️ 3.2 studio shelf */
+.sitem { align-items: center; }
+.spic { flex: none; width: 56px; height: 56px; border-radius: 10px; overflow: hidden; background: #0f1a28; display: flex; align-items: center; justify-content: center; font-size: 24px; }
+.spic img { width: 100%; height: 100%; object-fit: cover; display: block; }

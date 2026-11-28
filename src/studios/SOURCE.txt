@@ -1,0 +1,4 @@
+These studio pages are copies of anil6836/jarvis-android app/src/main/assets (commit 70c4616),
+made by tools/copy-studios.js. Do not edit them here: change them on the phone side and copy again.
+Only change: in workshop/stage.html and games/stage.html the CSP names jstudio://<folder> instead of the phone address.
+three.js (workshop/three.module.min.js, OrbitControls.js, RoundedBoxGeometry.js): MIT licence, see workshop/THREE-LICENSE.txt.

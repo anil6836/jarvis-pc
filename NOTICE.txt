@@ -5,3 +5,5 @@ Jarvis PC uses:
   used only to hear the single word "Jarvis", offline, on this computer.
 - QR Code Generator for JavaScript (MIT), Kazuhiko Arase — https://github.com/kazuhikoarase/qrcode-generator
 - Weather from Open-Meteo (https://open-meteo.com), CC BY 4.0.
+- three.js (MIT), three.js authors — https://threejs.org — in the studio viewers (copied with the phone's studio pages;
+  licence text in src/studios/workshop/THREE-LICENSE.txt).

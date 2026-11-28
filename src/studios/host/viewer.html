@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="te">
+<head>
+<meta charset="utf-8">
+<!-- 🗂️ 3.2: the laptop's viewer around one of the phone's studio pages. Our own code; the studio page runs in the frame below
+     (the AI-written code of a 3D model or a game only inside that page's own sealed stage, exactly as on the phone). -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; frame-src jstudio://workshop jstudio://games jstudio://circuit jstudio://pcb; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Jarvis PC</title>
+<link rel="stylesheet" href="viewer.css">
+</head>
+<body>
+<header id="bar">
+  <div class="name">
+    <span id="kind" class="chip"></span>
+    <span id="title">తెరుస్తున్నాను…</span>
+  </div>
+  <div id="status" class="status"></div>
+  <div id="tools" class="tools"></div>
+</header>
+<div id="hint" class="hint"></div>
+<main id="stage"></main>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="viewer.js"></script>
+</body>
+</html>

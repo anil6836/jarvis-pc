@@ -16,8 +16,9 @@ const L = require('./linkcrypto');
 
 const RELAY = 'https://ntfy.sh';
 const STALL_MS = 100e3;   // ntfy sends keepalives every ~45 s; nothing for 100 s = reconnect
-const ANY_AGE = new Set(['bye', 'sync']);   // may be read late; still locked, still never twice
+const ANY_AGE = new Set(['bye', 'sync', 'show']);   // may be read late; still locked, still never twice
 const FILE_MAX = 16 * 1024 * 1024;
+const WINDOW_S = 300;   // (the normal freshness window, as in linkcrypto.fresh)
 
 class Link {
   // deps: { fetch, secret: {get(), set(str|'')}, state: {read(), write(obj)}, log, emit(event, data), version, now(),
@@ -159,6 +160,16 @@ class Link {
     } else if (obj.k === 'sync') {
       if (this.st.status !== 'paired') { this.d.log.warn('link: sync before hello (ignored)'); return; }
       try { if (this.d.onSync) await this.d.onSync(obj); } catch (e) { this.d.log.warn('link: sync failed ' + e.message); }
+    } else if (obj.k === 'show') {
+      // 3.2: a 3D model / game / circuit / PCB from the phone's studio shelf, to keep and open big here
+      if (this.st.status !== 'paired') { this.d.log.warn('link: show before hello (ignored)'); return; }
+      const sid = typeof obj.sid === 'string' && /^[0-9a-f]{16}$/.test(obj.sid) ? obj.sid : null;
+      if (!sid) { this.d.log.warn('link: show without a good sid (ignored)'); return; }
+      let r;
+      try { r = this.d.onShow ? await this.d.onShow(obj, age) : { ok: false, code: 'unknown', te: 'ఈ ల్యాప్‌టాప్‌కి ఇది ఇంకా రాదు.' }; }
+      catch (e) { r = { ok: false, code: 'failed', te: 'ల్యాప్‌టాప్‌లో తెరవలేకపోయాను.' }; this.d.log.warn('link: show failed ' + e.message); }
+      // (the phone waits about half a minute for this; a show read late — the laptop was off — needs no answer)
+      if (age <= WINDOW_S) await this.sendSafe('shown', { sid, ok: !!r.ok, te: String(r.te || '').slice(0, 400), ...(r.code ? { code: r.code } : {}) });
     } else if (obj.k === 'bye') {
       await this.forget('the phone said bye');
       this.d.emit('link-bye', {});

@@ -1,0 +1,30 @@
+/* 🗂️ 3.2 viewer: the same night-blue HUD as Jarvis PC; the studio page gets nearly the whole window. */
+:root {
+  --bg: #07080b; --panel: #0b1522; --line: #1d3550; --text: #e6f6ff; --muted: #8fb3c9; --cyan: #44d8ff; --ok: #57e39b; --gold: #ffcf5a; --bad: #ff7a7a;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.4 "Nirmala UI", "Noto Sans Telugu", "Segoe UI", sans-serif; overflow: hidden; }
+body { display: flex; flex-direction: column; }
+#bar { flex: none; display: flex; align-items: center; gap: 12px; padding: 7px 12px; background: linear-gradient(180deg, #0b1724, #08111b); border-bottom: 1px solid var(--line); min-height: 50px; }
+.name { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 0 1 auto; }
+#title { font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 32vw; }
+.chip { flex: none; padding: 2px 9px; border-radius: 999px; background: rgba(68, 216, 255, .12); border: 1px solid rgba(68, 216, 255, .35); color: var(--cyan); font-size: 12.5px; }
+.status { flex: 1 1 auto; min-width: 0; color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.status.good { color: var(--ok); }
+.status.bad { color: var(--gold); }
+.tools { flex: none; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.tools button { font: inherit; font-size: 13px; color: var(--text); background: #101d2c; border: 1px solid var(--line); border-radius: 9px; padding: 6px 10px; cursor: pointer; white-space: nowrap; }
+.tools button:hover { border-color: rgba(68, 216, 255, .55); }
+.tools button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+.tools button.on { background: rgba(68, 216, 255, .16); border-color: rgba(68, 216, 255, .6); color: #fff; }
+.tools button.main { background: linear-gradient(180deg, #1d6fb8, #155690); border-color: #2a86d4; color: #fff; font-weight: 600; }
+.tools .sep { width: 1px; height: 22px; background: var(--line); margin: 0 2px; }
+#stage { flex: 1 1 auto; position: relative; min-height: 0; }
+#stage iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; background: var(--bg); }
+.hint { flex: none; color: var(--muted); font-size: 12px; background: #08111b; padding: 3px 12px 4px; border-bottom: 1px solid #12253a; }
+.hint:empty { display: none; }
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); max-width: min(720px, 90vw); background: #0d1b2b; border: 1px solid rgba(68, 216, 255, .45); color: var(--text); padding: 9px 14px; border-radius: 12px; box-shadow: 0 8px 24px rgba(0, 0, 0, .45); font-size: 13.5px; display: none; align-items: center; gap: 10px; }
+.toast.on { display: flex; }
+.toast button { font: inherit; font-size: 12.5px; color: #fff; background: #155690; border: 1px solid #2a86d4; border-radius: 8px; padding: 4px 9px; cursor: pointer; }
+body.full #bar { display: none; }
+body.full .hint { display: none; }
