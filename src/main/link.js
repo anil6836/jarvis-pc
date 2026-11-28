@@ -170,6 +170,10 @@ class Link {
       catch (e) { r = { ok: false, code: 'failed', te: 'ల్యాప్‌టాప్‌లో తెరవలేకపోయాను.' }; this.d.log.warn('link: show failed ' + e.message); }
       // (the phone waits about half a minute for this; a show read late — the laptop was off — needs no answer)
       if (age <= WINDOW_S) await this.sendSafe('shown', { sid, ok: !!r.ok, te: String(r.te || '').slice(0, 400), ...(r.code ? { code: r.code } : {}) });
+    } else if (obj.k === 'put_ok') {
+      // 3.3A: the phone saved (or could not save) circuits / PCBs made or changed here
+      if (this.st.status !== 'paired') { this.d.log.warn('link: put_ok before hello (ignored)'); return; }
+      try { if (this.d.onPutOk) await this.d.onPutOk(obj); } catch (e) { this.d.log.warn('link: put_ok failed ' + e.message); }
     } else if (obj.k === 'bye') {
       await this.forget('the phone said bye');
       this.d.emit('link-bye', {});

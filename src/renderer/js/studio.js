@@ -1,11 +1,13 @@
 // 🗂️ Studio shelf (phase 3.2): what came from the phone's studios — 🛠️ 3D models, 🎮 games, ⚡ circuits, 🔌 PCBs.
 // One tap opens it big in its own window (the phone's own studio page, no network). 🗑️ removes only the laptop's copy
 // (asked first); the phone keeps its own. Sending is done on the phone: 🗂️ స్టూడియో షెల్ఫ్ → 💻.
+// 3.3A: made here too, ₹0 — ⚡ a new circuit, 🔌 a PCB from the ready boards, 🏆 the hand-made 3D showpieces; circuits and
+// PCBs made or changed here go to the phone (📱, or by themselves when their window closes).
 (function () {
   'use strict';
   const KINDS = [['', 'అన్నీ'], ['3d', '🛠️ 3D'], ['game', '🎮 ఆటలు'], ['lab', '⚡ సర్క్యూట్లు'], ['pcb', '🔌 PCB']];
   const EMOJI = { '3d': '🛠️', game: '🎮', lab: '⚡', pcb: '🔌' };
-  let body = null, kind = '', query = '', asking = null, items = [];
+  let body = null, kind = '', query = '', asking = null, items = [], spOpen = false, sps = null;
 
   function el(tag, attrs, ...kids) {
     const e = document.createElement(tag);
@@ -24,10 +26,26 @@
   function draw() {
     body.textContent = '';
     const head = el('div', { class: 'sec' });
-    head.append(el('h3', { text: items.length ? `ఫోన్ నుంచి వచ్చినవి: ${items.length}` : 'ఇంకా ఏమీ రాలేదు' }));
+    head.append(el('h3', { text: items.length ? `షెల్ఫ్‌లో ఉన్నవి: ${items.length}` : 'ఇంకా ఏమీ లేవు' }));
     head.append(el('p', { class: 'note', text: 'ఫోన్‌లో 🗂️ స్టూడియో షెల్ఫ్ → ఏదైనా పక్కన 💻 నొక్కితే అది ఇక్కడ పెద్దగా తెరుచుకుంటుంది. ' +
-      'ఇక్కడ చూడటం, ఆడటం, సిమ్యులేషన్ అన్నీ ₹0, నెట్ లేకుండా. ఇక్కడ మార్చినవి ఫోన్‌కి వెళ్ళవు.' }));
+      'ఇక్కడ చూడటం, ఆడటం, సిమ్యులేషన్, కొత్తవి చేయటం అన్నీ ₹0, నెట్ లేకుండా. ఇక్కడ చేసిన / మార్చిన సర్క్యూట్లు, PCB లు ఫోన్‌కి కూడా వెళ్తాయి.' }));
+    head.append(el('div', { class: 'row' },
+      el('button', { class: 'btn', text: '➕ ⚡ కొత్త సర్క్యూట్', onclick: () => make('lab') }),
+      el('button', { class: 'btn', text: '➕ 🔌 కొత్త PCB (రెడీ బోర్డ్‌లు)', onclick: () => make('pcb') }),
+      el('button', { class: 'btn' + (spOpen ? '' : ' dim'), text: '🏆 3D షోపీస్‌లు', onclick: async () => { spOpen = !spOpen; if (spOpen && !sps) sps = await window.jarvis.studio.showpieces(); draw(); } })));
     body.append(head);
+    if (spOpen) {
+      const box = el('div', { class: 'sec' }, el('h3', { text: '🏆 చేత్తో చేసిన 3D షోపీస్‌లు · ₹0 · చూడటానికి మాత్రమే' }));
+      const l = el('div', { class: 'nlist' });
+      for (const s of sps || []) {
+        l.append(el('div', { class: 'nitem sitem' }, el('div', { class: 'spic' }, el('span', { text: '🏆' })),
+          el('div', { class: 'ntext' }, el('div', { text: s.title }), el('div', { class: 'nmeta', text: `${s.n} భాగాలు${s.what ? ' · ' + (s.what.length > 90 ? s.what.slice(0, 88) + '…' : s.what) : ''}` })),
+          el('button', { class: 'btn', text: '⛶ తెరువు', onclick: () => openIt({ id: s.id }) })));
+      }
+      if (!(sps || []).length) l.append(el('div', { class: 'note', text: 'షోపీస్‌లు దొరకలేదు.' }));
+      box.append(l);
+      body.append(box);
+    }
     const tabs = el('div', { class: 'tabs' });
     for (const [k, t] of KINDS) {
       const n = k ? items.filter((x) => x.kind === k).length : items.length;
@@ -50,10 +68,15 @@
       const pic = el('div', { class: 'spic' });
       if (x.thumb) pic.append(el('img', { src: `app://jarvis/studio-thumb/${encodeURIComponent(x.id)}`, alt: '' }));
       else pic.append(el('span', { text: EMOJI[x.kind] || '🗂️' }));
-      const text = el('div', { class: 'ntext' }, el('div', { text: x.title }), el('div', { class: 'nmeta', text: `${x.sub} · వచ్చింది ${when(x.got)}` }));
+      const text = el('div', { class: 'ntext' }, el('div', { text: x.title }),
+        el('div', { class: 'nmeta', text: `${x.sub} · ${x.origin === 'laptop' ? 'ల్యాప్‌టాప్‌లో చేసింది' : 'వచ్చింది'} ${when(x.got)}` }));
+      const ph = phoneLine(x);
+      if (ph) text.append(el('div', { class: 'nmeta ' + ph[1], text: ph[0] }));
       const open = el('button', { class: 'btn', text: '⛶ తెరువు', onclick: () => openIt(x) });
+      const send = (x.kind === 'lab' || x.kind === 'pcb') && (x.dirty || x.state === 'failed' || (x.origin === 'laptop' && !x.state))
+        ? el('button', { class: 'btn', text: '📱 పంపు', title: 'ఫోన్‌లో సేవ్', onclick: async () => { const r = await window.jarvis.studio.toPhone(x.id); alertLine(r && r.te ? r.te : '', r && r.ok); } }) : null;
       const del = el('button', { class: 'icon', title: 'ల్యాప్‌టాప్ కాపీ తీసేయి', text: '🗑️', onclick: () => { asking = x.id; drawList(list); } });
-      const row = el('div', { class: 'nitem sitem' }, pic, text, open, del);
+      const row = el('div', { class: 'nitem sitem' }, pic, text, send, open, del);
       row.addEventListener('dblclick', () => openIt(x));
       list.append(row);
       if (asking === x.id) {
@@ -65,11 +88,27 @@
     }
   }
 
+  /** 3.3A: where a circuit / PCB stands with the phone. */
+  function phoneLine(x) {
+    if (x.kind !== 'lab' && x.kind !== 'pcb') return null;
+    if (x.dirty) return ['⏳ ఇక్కడి మార్పులు ఇంకా ఫోన్‌కి వెళ్ళలేదు', 'warn'];
+    if (x.state === 'sending') return ['⏳ ఫోన్‌కి వెళ్తోంది (ఫోన్‌లో Jarvis తెరిస్తే వెంటనే, లేకపోతే అరగంటలో)', 'warn'];
+    if (x.state === 'failed') return ['⚠️ ' + (x.stateTe || 'ఫోన్ సేవ్ చేయలేకపోయింది'), 'warn'];
+    if (x.state === 'onphone') return ['✅ ఫోన్‌లో ఉంది' + (x.stateTe && /కాపీ/.test(x.stateTe) ? ' (' + x.stateTe.replace(/^📱\s*/, '') + ')' : ''), 'okc'];
+    if (x.origin === 'laptop') return ['💻 ల్యాప్‌టాప్‌లోనే (ఇంకా ఫోన్‌కి పంపలేదు)', ''];
+    return null;
+  }
+
+  async function make(k) {
+    const r = await window.jarvis.studio.make(k);
+    if (!r || !r.ok) alertLine(r && r.te ? r.te : 'తెరవలేకపోయాను.');
+  }
+
   async function openIt(x) {
     const r = await window.jarvis.studio.open(x.id);
     if (!r || !r.ok) alertLine(r && r.te ? r.te : 'తెరవలేకపోయాను.');
   }
-  function alertLine(t) { const n = el('div', { class: 'pendline', text: '⚠️ ' + t }); body.prepend(n); setTimeout(() => n.remove(), 5000); }
+  function alertLine(t, good) { if (!t) return; const n = el('div', { class: 'pendline', text: (good ? '' : '⚠️ ') + t }); body.prepend(n); setTimeout(() => n.remove(), 6000); }
 
   window.StudioSheet = { render, update };
 })();

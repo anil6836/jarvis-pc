@@ -173,3 +173,5 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .sitem { align-items: center; }
 .spic { flex: none; width: 56px; height: 56px; border-radius: 10px; overflow: hidden; background: #0f1a28; display: flex; align-items: center; justify-content: center; font-size: 24px; }
 .spic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.nmeta.warn { color: var(--warn); }
+.nmeta.okc { color: #6be3a4; }

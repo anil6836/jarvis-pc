@@ -1,7 +1,8 @@
 // 🗂️ 3.2: the laptop's viewer. It opens the phone's own studio page in the frame below and speaks to it exactly as the
 // phone's screen does (one message port, the same JSON messages): 🛠️ a 3D model, 🎮 a game, ⚡ a circuit or 🔌 a PCB that
-// came from his phone. Things only the phone can do (its AI, camera, mic, sharing) are said plainly; nothing is sent
-// anywhere — this window has no network. Changes made here are not sent back to the phone (that is phase 3.3).
+// came from his phone (or 3.3A: made here — a new circuit, a ready PCB, a 🏆 showpiece). Things only the phone can do (its
+// AI, camera, mic, sharing) are said plainly; this window has no network. 3.3A: a circuit or a PCB changed here is kept on the
+// laptop at once and goes to his phone on 📱 (or when this window closes) — through Jarvis PC, never from this page.
 (function () {
   'use strict';
   const jv = window.jv;
@@ -46,6 +47,37 @@
     if (r && r.ok) toast('💾 సేవ్ అయింది: ' + r.where, 7000, { label: '📂 చూపించు', fn: () => jv.showFile(r.where) });
     else toast('⚠️ సేవ్ కాలేదు' + (r && r.te ? ': ' + r.te : '.'), 6000);
     return r;
+  }
+
+  // ------------------------------------------------------------ 3.3A: to the phone
+
+  let phoneBtn = null, saveT = 0;
+  function phoneButton() {
+    phoneBtn = button('📱 ఫోన్‌కి పంపు', 'ఇక్కడ చేసినవి / మార్చినవి ఫోన్‌లో సేవ్ (window మూసినప్పుడు కూడా తనంతట వెళ్తాయి)', async () => {
+      phoneBtn.disabled = true;
+      const r = await jv.toPhone();
+      phoneBtn.disabled = false;
+      toast((r && r.ok ? '' : '⚠️ ') + (r && r.te ? r.te : 'పంపలేకపోయాను.'), 6000);
+    });
+    phoneLook();
+  }
+  function phoneLook(s) {
+    if (s) Object.assign(rec, { dirty: !!s.dirty, state: s.state || '', stateTe: s.te || '', origin: s.origin || rec.origin, title: s.title || rec.title });
+    if (!phoneBtn) return;
+    const st2 = rec.state || '';
+    phoneBtn.textContent = rec.dirty ? '📱 ఫోన్‌కి పంపు •' : st2 === 'sending' ? '⏳ ఫోన్‌కి వెళ్తోంది' : st2 === 'onphone' ? '✅ ఫోన్‌లో ఉంది' : st2 === 'failed' ? '⚠️ మళ్ళీ పంపు' : '📱 ఫోన్‌కి పంపు';
+    phoneBtn.classList.toggle('main', !!rec.dirty || st2 === 'failed');
+    phoneBtn.title = rec.stateTe || 'ఇక్కడ చేసినవి / మార్చినవి ఫోన్‌లో సేవ్ (window మూసినప్పుడు కూడా తనంతట వెళ్తాయి)';
+    if (rec.title) $('title').textContent = rec.title;
+  }
+  /** A change from the page: kept on the laptop (a moment later, the newest only). */
+  function keep(patch, now) {
+    clearTimeout(saveT);
+    const go = async () => {
+      try { const s = await jv.changed(patch); if (s && s.id) { rec.id = s.id; phoneLook(s); if (s.dirty) status(kind === 'pcb' ? '🔌 మార్పులు ల్యాప్‌టాప్‌లో సేవ్ అయ్యాయి · ₹0' : '⚡ మార్పులు ల్యాప్‌టాప్‌లో సేవ్ అయ్యాయి · ₹0', 'good'); } }
+      catch (e) { status('⚠️ ల్యాప్‌టాప్‌లో సేవ్ కాలేదు: ' + (e && e.message ? e.message.replace(/^.*Error: /, '') : ''), 'bad'); }
+    };
+    if (now) go(); else saveT = setTimeout(go, 1200);
   }
 
   function common() {
@@ -138,8 +170,10 @@
   const LAB = {
     tools() {
       button('📸 ఫోటో', 'సర్క్యూట్ PNG గా సేవ్', () => send({ t: 'snap', req: newReq('lab'), w: 1600 }));
-      $('hint').textContent = '🖱️ స్విచ్‌లు, బల్బులు క్లిక్ చేసి చూడండి · ఇక్కడి మార్పులు ఫోన్‌కి వెళ్ళవు';
+      phoneButton();
+      $('hint').textContent = '🖱️ భాగాలు పెట్టి వైర్లు కలపండి, స్విచ్‌లు నొక్కి చూడండి · మార్పులు ల్యాప్‌టాప్‌లో వెంటనే సేవ్ · 📱 (లేదా window మూసినప్పుడు) ఫోన్‌కి';
     },
+    board: null, picT: 0,
     start() {
       const board = Object.assign({}, it.board);
       if (!board.title) board.title = it.title;
@@ -150,9 +184,16 @@
     from(m) {
       if (m.t === 'makeboard') toast('🔌 బోర్డ్ తయారీ (AI) ఫోన్‌లోనే. ' + AI_ONLY, 6000);
       else if (m.t === 'needai') toast(AI_ONLY, 6000);
-      else if (m.t === 'changed' && !st.toldEdits && Date.now() - st.startAt > 4000) { st.toldEdits = true; toast('✏️ ఇక్కడ మార్చినవి ఫోన్‌కి వెళ్ళవు (దశ 3.3 లో వస్తుంది).', 5000); }
-      else if (m.t === 'file' && reqs[m.req]) {
+      else if (m.t === 'changed' && m.board && typeof m.board === 'object') {
+        LAB.board = m.board;
+        if (Date.now() - st.startAt < 2500) return;   // (the page settling the board it was given: not his change)
+        keep({ board: m.board });
+        clearTimeout(LAB.picT);   // (its small picture for the shelves, once he stops for a moment)
+        LAB.picT = setTimeout(() => send({ t: 'snap', req: newReq('labpic'), w: 480 }), 3500);
+      } else if (m.t === 'file' && reqs[m.req]) {
+        const what = reqs[m.req];
         delete reqs[m.req];
+        if (what === 'labpic') { if (m.data && LAB.board) keep({ board: LAB.board, thumb: m.data }, true); return; }
         if (m.data) saveFile(`${safeName(rec.title)} సర్క్యూట్ ${stamp()}.png`, m.data, 'b64'); else toast('బోర్డ్ ఖాళీగా ఉంది.');
       }
     },
@@ -161,17 +202,22 @@
   // ------------------------------------------------------------ 🔌 a PCB (the phone's PCB studio page)
 
   const PCB = {
-    tools() { $('hint').textContent = '🏭 ఫ్యాక్టరీ ఫైల్స్ (Gerber / BOM / KiCad) ల్యాప్‌టాప్‌లో సేవ్ అవుతాయి · ఇక్కడి మార్పులు ఫోన్‌కి వెళ్ళవు'; },
+    tools() {
+      phoneButton();
+      $('hint').textContent = '🏠 రెడీ బోర్డ్‌లు ₹0 · మార్పులు ల్యాప్‌టాప్‌లో వెంటనే సేవ్ · 📱 (లేదా window మూసినప్పుడు) ఫోన్‌కి · 🏭 ఫ్యాక్టరీ ఫైల్స్ ల్యాప్‌టాప్‌లో';
+    },
     async start() {
       const list = await jv.pcbList();
       const scr = await jv.screen();
-      send({ t: 'init', list, scr, learn: { d: {} }, drawer: { items: {} }, cur: it.design, tab: 'pcb' });
-      status('🔌 బోర్డ్ ల్యాప్‌టాప్‌లో · ₹0', 'good');
+      const init = { t: 'init', list, scr, learn: { d: {} }, drawer: { items: {} } };
+      if (it && it.design) { init.cur = it.design; init.tab = 'pcb'; } else init.tab = 'home';   // (3.3A: a new one starts at its ready boards)
+      send(init);
+      status(it && it.design ? '🔌 బోర్డ్ ల్యాప్‌టాప్‌లో · ₹0' : '🔌 కొత్త PCB: పైన రెడీ బోర్డ్‌లలో ఒకటి తెరవండి · ₹0', 'good');
     },
     async from(m) {
       switch (m.t) {
-        case 'save':
-          if (!st.toldEdits && Date.now() - st.startAt > 4000) { st.toldEdits = true; toast('✏️ ఇక్కడ మార్చినవి ఫోన్‌కి వెళ్ళవు (దశ 3.3 లో వస్తుంది).', 5000); }
+        case 'save':   // (the page's own autosave, a moment after each change: kept on the laptop)
+          if (m.d && typeof m.d === 'object' && (Date.now() - st.startAt > 2500 || !rec.id)) keep({ design: m.d });
           break;
         case 'zip': case 'csv': {
           const r = await jv.save(safeName(String(m.name || 'pcb').replace(/\.(zip|csv)$/i, '')) + (m.t === 'zip' ? '.zip' : '.csv'), m.t === 'zip' ? m.data : m.text, m.t === 'zip' ? 'b64' : 'text');
@@ -181,7 +227,8 @@
         }
         case 'open': {
           const d = await jv.pcb(String(m.id || ''));
-          if (d) send({ t: 'design', d }); else send({ t: 'say', s: 'ఆ బోర్డ్ ల్యాప్‌టాప్‌లో లేదు (ఫోన్ షెల్ఫ్ నుంచి 💻 తో పంపండి).' });
+          if (d) { rec.id = 'pcb-' + String(m.id || ''); st.startAt = Date.now(); send({ t: 'design', d }); }   // (this window now shows that board)
+          else send({ t: 'say', s: 'ఆ బోర్డ్ ల్యాప్‌టాప్‌లో లేదు (ఫోన్ షెల్ఫ్ నుంచి 💻 తో పంపండి).' });
           break;
         }
         case 'remove': send({ t: 'say', s: 'ల్యాప్‌టాప్ కాపీ తీసేయాలంటే Jarvis PC లో 🗂️ షెల్ఫ్ → 🗑️. ఫోన్‌లోది అలాగే ఉంటుంది.' }); send({ t: 'designs', list: await jv.pcbList() }); break;
@@ -218,11 +265,12 @@
 
   async function boot() {
     try { rec = await jv.item(); } catch { rec = null; }
-    if (!rec || !rec.item || !KIND[rec.kind]) { $('title').textContent = 'దొరకలేదు'; status('ఇది ల్యాప్‌టాప్ షెల్ఫ్‌లో లేదు (తీసేశారేమో).', 'bad'); common(); return; }
+    if (!rec || !KIND[rec.kind] || (!rec.item && !rec.fresh)) { $('title').textContent = 'దొరకలేదు'; status('ఇది ల్యాప్‌టాప్ షెల్ఫ్‌లో లేదు (తీసేశారేమో).', 'bad'); common(); return; }
     kind = rec.kind; it = rec.item;
     document.title = `${rec.title} · Jarvis PC`;
     $('title').textContent = rec.title;
-    $('kind').textContent = KIND_TE[kind];
+    $('kind').textContent = rec.origin === 'showpiece' ? '🏆 షోపీస్' : KIND_TE[kind];
+    jv.onState((s) => { if (!s.id || s.id === rec.id) phoneLook(s); });
     KIND[kind].tools();
     common();
     frame = document.createElement('iframe');

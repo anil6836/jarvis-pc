@@ -62,10 +62,26 @@ class Viewers {
     } catch { return new Response('not found', { status: 404 }); }
   }
 
-  /** Opens (or brings to the front) the viewer for one thing on the laptop shelf. */
+  /** Opens (or brings to the front) the viewer for one thing on the laptop shelf (or a 🏆 showpiece: "sp-…"). */
   async open(id) {
     for (const v of this.wins.values()) if (v.id === id && !v.win.isDestroyed()) { if (v.win.isMinimized()) v.win.restore(); v.win.show(); v.win.focus(); return true; }
     if (!(await this.d.studio.get(id))) return false;
+    return this.make(id, null);
+  }
+
+  /** 3.3A: 🔌 a new PCB — the PCB studio's own start page (ready boards, ₹0); a design he opens or makes becomes a laptop record. */
+  openNewPcb() { return this.make(null, 'pcb'); }
+
+  /** The state of each open thing (sent to the phone? waiting?) to its window. */
+  notify(list) {
+    for (const v of this.wins.values()) {
+      if (!v.id || v.win.isDestroyed()) continue;
+      const r = (list || []).find((x) => x.id === v.id);
+      if (r) v.win.webContents.send('viewer:state', { id: r.id, title: r.title, dirty: !!r.dirty, state: r.state || '', te: r.stateTe || '', origin: r.origin || '' });
+    }
+  }
+
+  async make(id, freshKind) {
     const { BrowserWindow, screen } = this.d.electron;
     const wa = screen.getPrimaryDisplay().workArea;
     const win = new BrowserWindow({
@@ -78,7 +94,7 @@ class Viewers {
     });
     win.removeMenu();
     const wc = win.webContents, wcId = wc.id;
-    this.wins.set(wcId, { id, win });
+    this.wins.set(wcId, { id, win, fresh: freshKind });
     wc.setWindowOpenHandler(() => ({ action: 'deny' }));
     wc.on('will-navigate', (e) => e.preventDefault());
     wc.on('will-frame-navigate', (e) => {
@@ -98,10 +114,17 @@ class Viewers {
     win.on('enter-full-screen', () => { if (!wc.isDestroyed()) wc.send('viewer:full', true); });
     win.on('leave-full-screen', () => { if (!wc.isDestroyed()) wc.send('viewer:full', false); });
     wc.on('render-process-gone', (_e, det) => this.d.log.warn('studio: a viewer page stopped: ' + (det && det.reason)));
+    win.on('close', () => {   // 3.3A: what he changed here goes to the phone when the window closes
+      const v = this.wins.get(wcId);
+      const r = v && v.id && this.d.studio.rec(v.id);
+      if (r && r.dirty && (r.kind === 'lab' || r.kind === 'pcb') && this.d.paired()) {
+        this.d.studio.toPhone(v.id).then((x) => this.d.log.info(`studio: ${v.id} to the phone on close (${x.ok ? 'sent' : x.te})`)).catch(() => {});
+      }
+    });
     win.on('closed', () => this.wins.delete(wcId));
     win.once('ready-to-show', () => { win.show(); win.focus(); });
     await win.loadURL('jstudio://host/viewer.html');
-    this.d.log.info(`studio: opened ${id} on the laptop`);
+    this.d.log.info(`studio: opened ${id || 'a new ' + freshKind} on the laptop`);
     return true;
   }
 
@@ -117,15 +140,27 @@ class Viewers {
       if (!v) throw new Error('not allowed');
       return fn(v, ...a);
     });
-    on('viewer:item', (v) => this.d.studio.get(v.id));
+    on('viewer:item', async (v) => {
+      if (!v.id && v.fresh === 'pcb') return { id: '', kind: 'pcb', title: 'కొత్త PCB', fresh: true, item: null };
+      const r = await this.d.studio.get(v.id);
+      return r ? { ...r, ...(this.d.studio.rec(v.id) || {}), item: r.item } : null;
+    });
+    on('viewer:changed', async (v, patch) => {   // 3.3A: kept on the laptop at once; to the phone on 📱 or when the window closes
+      const id = await this.d.studio.update(v.id || '', patch && typeof patch === 'object' ? patch : {});
+      v.id = id;
+      const r = this.d.studio.rec(id);
+      return r ? { id, title: r.title, dirty: !!r.dirty, state: r.state || '', te: r.stateTe || '', origin: r.origin || '' } : { id };
+    });
+    on('viewer:tophone', (v) => (v.id ? this.d.studio.toPhone(v.id) : { ok: false, te: 'ముందు ఏదైనా బోర్డ్ తెరవండి.' }));
     on('viewer:save', (v, name, data, enc) => this.save(v, String(name || ''), String(data || ''), enc === 'text' ? 'text' : 'b64'));
     on('viewer:showfile', (_v, where) => { if (this.saved.has(where)) shell.showItemInFolder(where); return true; });
     on('viewer:full', (v, onOff) => { v.win.setFullScreen(!!onOff); return true; });
     on('viewer:close', (v) => { v.win.close(); return true; });
     on('viewer:pcblist', () => this.d.studio.pcbList());
-    on('viewer:pcb', async (_v, key) => {
+    on('viewer:pcb', async (v, key) => {   // (the PCB page's own list: "తెరువు" — this window now shows that board)
       if (!/^[A-Za-z0-9_-]{1,48}$/.test(String(key))) return null;
       const r = await this.d.studio.get('pcb-' + key);
+      if (r && r.item) { v.id = 'pcb-' + key; this.notify(this.d.studio.list()); }
       return r && r.item ? r.item.design : null;
     });
     on('viewer:screen', (v) => {

@@ -31,11 +31,16 @@ for (const [folder, names] of Object.entries(FILES)) {
     n++;
   }
 }
+// 🏆 3.3A: the hand-made 3D showpieces (₹0), opened read-only on the laptop (read by Jarvis PC itself, never served to a page)
+const spFrom = path.join(assets, 'workshop', 'showpieces'), spTo = path.join(out, 'showpieces');
+fs.mkdirSync(spTo, { recursive: true });
+for (const f of fs.readdirSync(spFrom).filter((n) => /^[a-z0-9_-]{1,40}\.json$/.test(n))) { fs.copyFileSync(path.join(spFrom, f), path.join(spTo, f)); n++; }
 let commit = '?';
 try { commit = execFileSync('git', ['-C', src, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim(); } catch { /* */ }
 fs.writeFileSync(path.join(out, 'SOURCE.txt'),
   `These studio pages are copies of anil6836/jarvis-android app/src/main/assets (commit ${commit}),\n` +
   'made by tools/copy-studios.js. Do not edit them here: change them on the phone side and copy again.\n' +
   'Only change: in workshop/stage.html and games/stage.html the CSP names jstudio://<folder> instead of the phone address.\n' +
+  'showpieces/: the hand-made 3D showpieces (workshop/showpieces on the phone), read by Jarvis PC itself.\n' +
   'three.js (workshop/three.module.min.js, OrbitControls.js, RoundedBoxGeometry.js): MIT licence, see workshop/THREE-LICENSE.txt.\n');
 console.log(`copied ${n} files from ${commit}`);

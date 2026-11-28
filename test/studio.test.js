@@ -155,3 +155,133 @@ test('viewer guards: file names for saving, frames only to the studio pages', ()
   assert.ok(!frameOk('file:///C:/Windows/win.ini'));
   assert.ok(!frameOk('jstudio://workshop/../../main/main.js'));
 });
+
+// ---------------------------------------------------------------- 3.3A: made / changed on the laptop, to the phone
+
+function mk33(over) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jstudio33-'));
+  const sp = fs.mkdtempSync(path.join(os.tmpdir(), 'jsp-'));
+  fs.writeFileSync(path.join(sp, 'bike.json'), JSON.stringify({ title: 'బైక్', what: 'ఒక బైక్', parts: [{ id: 'frame', status: 'ఫ్రేమ్ పెడుతున్నాను', code: 'W.add(1)' }], showpiece: { x: 1 } }));
+  fs.writeFileSync(path.join(sp, 'BAD name.json'), '{}');
+  const w = { dir, sent: [], paired: true, now: 1764300000000, n: 0 };
+  w.s = new Studio({ dir, fs: fs.promises, log: quiet, now: () => w.now, emit() {}, open: async () => true, allowOpen: () => true,
+    send: async (k, f) => { w.sent.push([k, JSON.parse(JSON.stringify(f))]); return true; }, paired: () => w.paired, showpieces: sp,
+    newId: () => (++w.n).toString(16).padStart(16, '0'), ...(over || {}) });
+  return w;
+}
+const BOARD = { parts: [{ id: 'b1', type: 'battery' }, { id: 'l1', type: 'bulb' }], wires: [{ a: 'b1.+', b: 'l1.a' }] };
+
+test('3.3A: a new circuit made here is kept at once, goes to the phone on 📱, and the phone\'s answer settles it', async () => {
+  const w = mk33(); await w.s.init();
+  const id = await w.s.newLab();
+  assert.match(id, /^lab-1764300000000$/);
+  let r = w.s.rec(id);
+  assert.ok(r.origin === 'laptop' && !r.dirty, 'a new empty circuit is not "changed" yet');
+  let x = await w.s.toPhone(id);
+  assert.ok(!x.ok && /ఖాళీ/.test(x.te), 'an empty circuit is not sent');
+  w.now += 1000;
+  assert.strictEqual(await w.s.update(id, { board: BOARD }), id);
+  r = w.s.rec(id);
+  assert.ok(r.dirty && r.rev === 1);
+  assert.strictEqual(await w.s.update(id, { board: BOARD }), id);
+  assert.strictEqual(w.s.rec(id).rev, 1, 'the same board again is not a change');
+  await w.s.update(id, { board: BOARD, thumb: PNG });
+  assert.strictEqual(w.s.rec(id).thumb, 'image/png', 'its small picture is kept');
+  w.paired = false;
+  x = await w.s.toPhone(id);
+  assert.ok(!x.ok && /జత లేదు/.test(x.te));
+  w.paired = true;
+  x = await w.s.toPhone(id);
+  assert.ok(x.ok, x.te);
+  assert.strictEqual(w.sent.length, 1);
+  const [k, f] = w.sent[0];
+  assert.strictEqual(k, 'put');
+  assert.deepStrictEqual([f.lid, f.rev, f.kind, f.key, f.base], [id, 1, 'lab', '1764300000000', 0]);
+  assert.deepStrictEqual(f.item.board.parts.map((p) => p.id), ['b1', 'l1']);
+  assert.strictEqual(f.thumb, PNG, 'the picture goes along');
+  assert.strictEqual(w.s.rec(id).state, 'sending');
+  // a change while it is on the way: the answer must not hide it
+  await w.s.update(id, { board: { ...BOARD, parts: [...BOARD.parts, { id: 's1', type: 'switch' }] } });
+  assert.strictEqual(await w.s.onPutOk({ oks: [{ pid: f.pid, ok: true, te: '📱 ఫోన్‌లో సేవ్ అయింది: ⚡ నా సర్క్యూట్', key: '1764300000000', ver: 555 }] }), 1);
+  r = w.s.rec(id);
+  assert.ok(r.dirty, 'changed after it was sent: still to go');
+  assert.strictEqual(r.ver, 555);
+  x = await w.s.toPhone(id);
+  const f2 = w.sent[1][1];
+  assert.deepStrictEqual([f2.rev, f2.base, f2.key], [2, 555, '1764300000000'], 'the next put names the phone version it changes');
+  await w.s.onPutOk({ oks: [{ pid: f2.pid, ok: true, te: '📱 ఫోన్‌లోది ఈలోపు మారింది, అందుకే వేరే కాపీగా సేవ్ చేశాను: ⚡ నా సర్క్యూట్ (ల్యాప్‌టాప్)', key: '1764300099999', ver: 777 }] });
+  r = w.s.rec(id);
+  assert.ok(!r.dirty && r.state === 'onphone' && r.phoneKey === '1764300099999', 'saved as a copy on the phone: later changes go to that copy');
+  assert.strictEqual(await w.s.onPutOk({ oks: [{ pid: f2.pid, ok: true }] }), 0, 'an answer read twice changes nothing');
+});
+
+test('3.3A: unanswered puts go again (phone seen after 2 min, or after 6 h); a failed one says why', async () => {
+  const w = mk33(); await w.s.init();
+  const id = await w.s.newLab();
+  await w.s.update(id, { board: BOARD });
+  await w.s.toPhone(id);
+  assert.strictEqual(w.sent.length, 1);
+  await w.s.onPhoneSeen();
+  assert.strictEqual(w.sent.length, 1, 'not again within 2 minutes');
+  w.now += 3 * 60e3; await w.s.onPhoneSeen();
+  assert.strictEqual(w.sent.length, 2, 'again when the phone shows up later');
+  assert.strictEqual(w.sent[1][1].pid, w.sent[0][1].pid, 'the same put (done once on the phone)');
+  w.now += 3 * 60e3; await w.s.flush();
+  assert.strictEqual(w.sent.length, 2, 'the half-hourly flush waits 6 h');
+  w.now += 7 * 3600e3; await w.s.flush();
+  assert.strictEqual(w.sent.length, 3);
+  await w.s.onPutOk({ oks: [{ pid: w.sent[0][1].pid, ok: false, te: 'PCB డిజైన్ సరిగ్గా లేదు' }] });
+  assert.strictEqual(w.s.rec(id).state, 'failed');
+  w.now += 7 * 3600e3; await w.s.flush();
+  assert.strictEqual(w.sent.length, 3, 'nothing waits any more');
+  // kept across a restart
+  const again = new Studio({ dir: w.dir, fs: fs.promises, log: quiet, now: () => w.now, emit() {}, open: async () => true, allowOpen: () => true, send: async () => true, paired: () => true, newId: () => 'f'.repeat(16) });
+  await again.init();
+  assert.strictEqual(again.rec(id).state, 'failed');
+});
+
+test('3.3A: PCBs — a ready board opened here becomes a laptop record; a phone PCB changed here keeps its base', async () => {
+  const w = mk33(); await w.s.init();
+  const d1 = { id: 'flasher-x1', name: 'LED ఫ్లాషర్', board: { w: 48, h: 36 }, parts: [{ ref: 'R1' }], nets: [] };
+  const id = await w.s.update('', { design: d1 });
+  assert.strictEqual(id, 'pcb-flasher-x1');
+  assert.ok(w.s.rec(id).dirty && w.s.rec(id).origin === 'laptop');
+  assert.deepStrictEqual(w.s.pcbList().map((x) => x.id), ['flasher-x1']);
+  await w.s.onShow({ kind: 'pcb', key: 'd_led1', ver: 4242, item: PCB }, 1);
+  const pid = await w.s.update('pcb-d_led1', { design: { ...PCB.design, parts: [...PCB.design.parts, { ref: 'C1' }] } });
+  assert.strictEqual(pid, 'pcb-d_led1');
+  await w.s.toPhone(pid);
+  const f = w.sent[0][1];
+  assert.deepStrictEqual([f.kind, f.key, f.base], ['pcb', 'd_led1', 4242]);
+  assert.strictEqual(f.item.design.parts.length, 3);
+  await assert.rejects(w.s.update('3d-x', { board: BOARD }), Bad, 'a 3D model is not changed here');
+});
+
+test('3.3A: the phone sends the same thing again while the laptop has unsent changes — both are kept', async () => {
+  const w = mk33(); await w.s.init();
+  await w.s.onShow({ kind: 'lab', key: '1764299200000', ver: 10, item: LAB }, 1);
+  await w.s.update('lab-1764299200000', { board: BOARD });
+  assert.ok(w.s.rec('lab-1764299200000').dirty);
+  w.now += 5000;
+  await w.s.onShow({ kind: 'lab', key: '1764299200000', ver: 20, item: LAB }, 1);
+  const l = w.s.list();
+  const copy = l.find((x) => x.id.startsWith('lab-1764299200000-pc'));
+  assert.ok(copy && copy.dirty && copy.origin === 'laptop' && /ల్యాప్‌టాప్/.test(copy.title), 'the laptop\'s changes kept as their own record');
+  const ph = w.s.rec('lab-1764299200000');
+  assert.ok(!ph.dirty && ph.ver === 20, 'the phone\'s new version is the main one');
+  const c = await w.s.get(copy.id);
+  assert.strictEqual(c.item.board.parts.length, 2);
+});
+
+test('3.3A: 🏆 the hand-made 3D showpieces, read-only, from the copied folder', async () => {
+  const w = mk33(); await w.s.init();
+  const l = await w.s.showpieces();
+  assert.deepStrictEqual(l.map((x) => [x.id, x.title, x.n]), [['sp-bike', 'బైక్', 1]], 'a bad file name is skipped');
+  const r = await w.s.get('sp-bike');
+  assert.strictEqual(r.kind, '3d'); assert.strictEqual(r.origin, 'showpiece');
+  assert.strictEqual(r.item.parts[0].label, 'ఫ్రేమ్');
+  assert.ok(!('showpiece' in r.item));
+  assert.strictEqual(await w.s.get('sp-../x'), null);
+  assert.strictEqual(await w.s.get('sp-nope'), null);
+  assert.strictEqual(w.s.list().length, 0, 'showpieces are not put on his shelf');
+});

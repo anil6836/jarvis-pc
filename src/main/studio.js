@@ -118,10 +118,11 @@ function subOf(kind, it) {
 
 class Studio {
   /**
-   * d: { dir, fs (node:fs/promises-like: readFile, writeFile, rename, unlink, mkdir, readdir), log, now, open(id) → Promise<bool>,
-   *      allowOpen() → bool (his PC switch "📱 ఫోన్ / ⌚ వాచ్ నుంచి ల్యాప్‌టాప్ పనులు"), emit(type, data) }
+   * d: { dir, fs (node:fs/promises-like: readFile, writeFile, rename, unlink, mkdir, readdir, access), log, now,
+   *      open(id) → Promise<bool>, allowOpen() → bool (his PC switch "📱 ఫోన్ / ⌚ వాచ్ నుంచి ల్యాప్‌టాప్ పనులు"),
+   *      emit(type, data), send(kind, fields) → Promise<bool> (the link), paired() → bool, showpieces (folder), newId() }
    */
-  constructor(d) { this.d = d; this.index = []; this.chain = Promise.resolve(); }
+  constructor(d) { this.d = d; this.index = []; this.outbox = []; this.chain = Promise.resolve(); this.spCache = null; }
 
   file(id, ext) { return path.join(this.d.dir, id + ext); }
 
@@ -131,6 +132,10 @@ class Studio {
       const t = JSON.parse(await this.d.fs.readFile(path.join(this.d.dir, 'index.json'), 'utf8'));
       this.index = Array.isArray(t) ? t.filter((x) => x && typeof x.id === 'string' && KINDS[x.kind]) : [];
     } catch { this.index = []; }
+    try {
+      const o = JSON.parse(await this.d.fs.readFile(path.join(this.d.dir, 'outbox.json'), 'utf8'));
+      this.outbox = Array.isArray(o) ? o.filter((x) => x && /^[0-9a-f]{16}$/.test(x.pid) && this.index.some((r) => r.id === x.id)) : [];
+    } catch { this.outbox = []; }
   }
 
   run(fn) { const p = this.chain.then(fn, fn); this.chain = p.catch(() => {}); return p; }
@@ -141,7 +146,31 @@ class Studio {
     await this.d.fs.rename(tmp, f);
   }
 
-  async saveIndex() { await this.write('index.json', JSON.stringify(this.index)); }
+  async saveIndex() { await this.write('index.json', JSON.stringify(this.index)); await this.write('outbox.json', JSON.stringify(this.outbox)); }
+
+  changed() { this.d.emit('studio', this.list()); }
+
+  rec(id) { return this.index.find((x) => x.id === id) || null; }
+
+  /** Writes one record (its item, its picture: a Buffer, null = remove, undefined = keep) and puts it first. */
+  async store(rec, item, thumbBuf) {
+    if (rec.kind === 'pcb') {   // (for the PCB page's own list of boards)
+      const d = item.design, bd = d.board && typeof d.board === 'object' ? d.board : {};
+      rec.pcb = { w: Math.round(num(bd.w) * 10) / 10, h: Math.round(num(bd.h) * 10) / 10, n: d.parts.length, proj: str(d.proj, 40) };
+    }
+    rec.title = item.title;
+    rec.sub = subOf(rec.kind, item);
+    await this.write(rec.id + '.json', JSON.stringify({ v: 1, ...rec, item }));
+    if (thumbBuf) await this.write(rec.id + '.thumb', thumbBuf);
+    else if (thumbBuf === null) { await this.d.fs.unlink(this.file(rec.id, '.thumb')).catch(() => {}); rec.thumb = ''; }
+    this.index = [rec, ...this.index.filter((x) => x.id !== rec.id)];
+    for (const old of this.index.splice(MAX_ITEMS)) {
+      this.outbox = this.outbox.filter((x) => x.id !== old.id);
+      await this.d.fs.unlink(this.file(old.id, '.json')).catch(() => {});
+      await this.d.fs.unlink(this.file(old.id, '.thumb')).catch(() => {});
+    }
+    await this.saveIndex();
+  }
 
   /** The phone's "show": kept, and opened when it is fresh and his switch allows. Returns the answer for the phone. */
   async onShow(msg, ageS) {
@@ -157,25 +186,16 @@ class Studio {
     }
     const id = `${kind}-${key.replace(/[^A-Za-z0-9_-]/g, '_')}`;
     const thumb = picture(msg.thumb, 600_000);
-    const rec = { id, kind, key, title: item.title, sub: subOf(kind, item), at: Math.max(0, Math.round(num(msg.at))), got: this.d.now(),
-      thumb: thumb ? thumb.mime : '' };
-    if (kind === 'pcb') {   // (for the PCB page's own list of boards)
-      const d = item.design, bd = d.board && typeof d.board === 'object' ? d.board : {};
-      rec.pcb = { w: Math.round(num(bd.w) * 10) / 10, h: Math.round(num(bd.h) * 10) / 10, n: d.parts.length, proj: str(d.proj, 40) };
-    }
     await this.run(async () => {
-      await this.write(id + '.json', JSON.stringify({ v: 1, ...rec, item }));
-      if (thumb) await this.write(id + '.thumb', thumb.buf);
-      else await this.d.fs.unlink(this.file(id, '.thumb')).catch(() => {});
-      this.index = [rec, ...this.index.filter((x) => x.id !== id)];
-      for (const old of this.index.splice(MAX_ITEMS)) {
-        await this.d.fs.unlink(this.file(old.id, '.json')).catch(() => {});
-        await this.d.fs.unlink(this.file(old.id, '.thumb')).catch(() => {});
-      }
-      await this.saveIndex();
+      const old = this.rec(id);
+      if (old && old.dirty) await this.keepLaptopCopy(old);   // (his laptop changes not on the phone yet: never lost)
+      const rec = { id, kind, key, origin: 'phone', phoneKey: key, ver: Math.max(0, Math.round(num(msg.ver))), rev: 0, dirty: false, state: 'onphone', stateTe: '',
+        at: Math.max(0, Math.round(num(msg.at))), got: this.d.now(), thumb: thumb ? thumb.mime : '' };
+      this.outbox = this.outbox.filter((x) => x.id !== id);
+      await this.store(rec, item, thumb ? thumb.buf : null);
     });
     this.d.log.info(`studio: ${kind} "${item.title}" from the phone kept (${id}; ${Math.round(ageS)} s old)`);
-    this.d.emit('studio', this.list());
+    this.changed();
     const name = `${KINDS[kind].te} "${item.title}"`;
     if (ageS > FRESH_S) return { ok: true, id, te: `${name} ల్యాప్‌టాప్ షెల్ఫ్ 🗂️ లో పెట్టాను (ఆలస్యంగా వచ్చింది కాబట్టి తనంతట తెరవలేదు).` };
     if (!this.d.allowOpen()) return { ok: true, id, te: `${name} ల్యాప్‌టాప్ షెల్ఫ్ 🗂️ లో పెట్టాను. (ల్యాప్‌టాప్ Settings లో "📱 ఫోన్ / ⌚ వాచ్ నుంచి ల్యాప్‌టాప్ పనులు" ఆఫ్ — అందుకే తెరవలేదు.)` };
@@ -185,11 +205,28 @@ class Studio {
       : { ok: true, id, te: `${name} ల్యాప్‌టాప్ షెల్ఫ్ 🗂️ లో పెట్టాను, కానీ తెరవలేకపోయాను.` };
   }
 
+  /** (inside run) His unsent laptop version, kept beside the phone's new one as its own laptop record. */
+  async keepLaptopCopy(old) {
+    const r = await this.readRec(old.id);
+    if (!r || !r.item) return;
+    const t = this.d.now();
+    const copy = { ...old, id: `${old.id}-pc${t.toString(36)}`, key: `${old.key}-pc${t.toString(36)}`, origin: 'laptop', phoneKey: '', ver: 0, dirty: true, state: '', stateTe: '', got: t };
+    const item = { ...r.item, title: r.item.title + ' (ల్యాప్‌టాప్)' };
+    if (old.kind === 'pcb') { item.design = { ...item.design, id: `${item.design.id}_pc${t.toString(36)}`.slice(0, 48), name: item.title }; copy.key = item.design.id; copy.id = 'pcb-' + copy.key; }
+    let thumb;
+    try { thumb = old.thumb ? await this.d.fs.readFile(this.file(old.id, '.thumb')) : null; } catch { thumb = null; }
+    await this.store(copy, item, thumb);
+    this.d.log.info(`studio: the laptop's unsent changes kept as ${copy.id}`);
+  }
+
   list() { return this.index.map((x) => ({ ...x })); }
 
+  async readRec(id) { try { return JSON.parse(await this.d.fs.readFile(this.file(id, '.json'), 'utf8')); } catch { return null; } }
+
   async get(id) {
+    if (typeof id === 'string' && id.startsWith('sp-')) return this.showpiece(id);
     if (!this.index.some((x) => x.id === id)) return null;
-    try { return JSON.parse(await this.d.fs.readFile(this.file(id, '.json'), 'utf8')); } catch { return null; }
+    return this.readRec(id);
   }
 
   thumbOf(id) {
@@ -202,12 +239,13 @@ class Studio {
     if (!this.index.some((x) => x.id === id)) return false;
     await this.run(async () => {
       this.index = this.index.filter((x) => x.id !== id);
+      this.outbox = this.outbox.filter((x) => x.id !== id);
       await this.d.fs.unlink(this.file(id, '.json')).catch(() => {});
       await this.d.fs.unlink(this.file(id, '.thumb')).catch(() => {});
       await this.saveIndex();
     });
     this.d.log.info(`studio: ${id} removed from the laptop shelf`);
-    this.d.emit('studio', this.list());
+    this.changed();
     return true;
   }
 
@@ -215,6 +253,151 @@ class Studio {
   pcbList() {
     return this.index.filter((x) => x.kind === 'pcb').map((x) => ({ id: x.key, name: x.title, at: x.at, proj: (x.pcb && x.pcb.proj) || '',
       w: (x.pcb && x.pcb.w) || 0, h: (x.pcb && x.pcb.h) || 0, n: (x.pcb && x.pcb.n) || 0 }));
+  }
+
+  // ---------------------------------------------------------------- 3.3A: made / changed on the laptop
+
+  /** ⚡ A new, empty circuit (the lab's own tools and ready boards are on its page). Returns its id. */
+  async newLab() {
+    const t = this.d.now();
+    const rec = { id: `lab-${t}`, kind: 'lab', key: String(t), origin: 'laptop', phoneKey: '', ver: 0, rev: 0, dirty: false, state: '', stateTe: '', at: t, got: t, thumb: '' };
+    await this.run(() => this.store(rec, { title: 'నా సర్క్యూట్', board: { parts: [], wires: [] }, cost: 0 }, null));
+    this.changed();
+    return rec.id;
+  }
+
+  /**
+   * A change from a viewer page: ⚡ the lab's board, or 🔌 the PCB page's design (a new design id makes a new laptop record —
+   * a ready board he opened, or a copy). thumb: base64 PNG (the lab's own picture). Returns the record id now shown.
+   */
+  async update(id, patch) {
+    patch = patch && typeof patch === 'object' ? patch : {};
+    return this.run(async () => {
+      let rec = this.rec(id);
+      if (patch.design && typeof patch.design === 'object') {   // 🔌 the PCB page names the design it saves
+        const did = String(patch.design.id || '');
+        if (!/^[A-Za-z0-9_-]{1,48}$/.test(did)) throw new Bad('PCB డిజైన్ సరిగ్గా లేదు');
+        const pid = 'pcb-' + did;
+        rec = this.rec(pid);
+        if (!rec) {
+          const t = this.d.now();
+          rec = { id: pid, kind: 'pcb', key: did, origin: 'laptop', phoneKey: '', ver: 0, rev: 0, dirty: false, state: '', stateTe: '', at: t, got: t, thumb: '' };
+        }
+      }
+      if (!rec || (rec.kind !== 'lab' && rec.kind !== 'pcb')) throw new Bad('ఇది ఇక్కడ మార్చేది కాదు');
+      const old = await this.readRec(rec.id);
+      const base = old && old.item ? old.item : {};
+      const raw = rec.kind === 'lab'
+        ? { title: typeof patch.title === 'string' && patch.title.trim() ? patch.title : (patch.board && patch.board.title) || base.title, board: patch.board || base.board, cost: base.cost }
+        : { title: patch.design ? patch.design.name : base.title, design: patch.design || base.design };
+      const item = clean(rec.kind, raw);
+      if (rec.kind === 'lab' && item.board && typeof item.board.title !== 'string') item.board = { ...item.board, title: item.title };
+      const same = old && old.item && JSON.stringify(old.item) === JSON.stringify(item);
+      const thumb = picture(patch.thumb, 600_000);
+      if (same && !thumb) return rec.id;
+      if (!same) { rec.rev = (rec.rev || 0) + 1; rec.dirty = true; rec.state = ''; rec.stateTe = ''; }
+      rec.at = this.d.now();
+      if (thumb) rec.thumb = thumb.mime;
+      await this.store(rec, item, thumb ? thumb.buf : undefined);
+      return rec.id;
+    }).then((rid) => { this.changed(); return rid; });
+  }
+
+  /** 📱 One laptop record to the phone (his tap, or its viewer closing with changes). */
+  async toPhone(id) {
+    const rec = this.rec(id);
+    if (!rec || (rec.kind !== 'lab' && rec.kind !== 'pcb')) return { ok: false, te: 'ఇది ఫోన్‌కి పంపేది కాదు.' };
+    if (!this.d.paired()) return { ok: false, te: 'ఫోన్ జత లేదు — ⚙️ Settings → 📱 ఫోన్ జత.' };
+    const r = await this.readRec(id);
+    if (!r || !r.item) return { ok: false, te: 'ఇది దొరకలేదు.' };
+    if (rec.kind === 'lab' && !(Array.isArray(r.item.board.parts) && r.item.board.parts.length) && !r.item.board.sld) return { ok: false, te: 'సర్క్యూట్ ఖాళీగా ఉంది — ముందు ఏదైనా పెట్టండి.' };
+    let thumb = '';
+    try { if (rec.thumb) thumb = (await this.d.fs.readFile(this.file(id, '.thumb'))).toString('base64'); } catch { thumb = ''; }
+    const pid = this.d.newId();
+    await this.run(async () => {
+      this.outbox = [...this.outbox.filter((x) => x.id !== id), { pid, id, rev: rec.rev || 0, at: this.d.now(), sentAt: 0, tries: 0 }];
+      rec.state = 'sending'; rec.stateTe = '';
+      await this.saveIndex();
+    });
+    this.changed();
+    await this.flushNow(false, { [pid]: thumb });
+    return { ok: true, te: '📱 ఫోన్‌కి పంపాను. ఫోన్‌లో Jarvis తెరిచినప్పుడు (లేదా అరగంటలో) సేవ్ అవుతుంది.' };
+  }
+
+  /** Sends what waits: new ones now; again when the phone shows up (after 2 min) or every 6 h. thumbs: pid → base64. */
+  async flushNow(again, thumbs) {
+    if (!this.outbox.length || !this.d.paired()) return 0;
+    const now = this.d.now();
+    let n = 0;
+    for (const e of this.outbox.slice()) {
+      if (e.sentAt && !(again && now - e.sentAt > 2 * 60e3) && now - e.sentAt < 6 * 3600e3) continue;
+      const rec = this.rec(e.id), r = rec && await this.readRec(e.id);
+      if (!rec || !r || !r.item) { this.outbox = this.outbox.filter((x) => x !== e); continue; }
+      let thumb = thumbs && thumbs[e.pid];
+      if (thumb === undefined) { try { thumb = rec.thumb ? (await this.d.fs.readFile(this.file(e.id, '.thumb'))).toString('base64') : ''; } catch { thumb = ''; } }
+      const item = rec.kind === 'lab' ? { title: r.item.title, board: r.item.board } : { title: r.item.title, design: r.item.design };
+      const fields = { pid: e.pid, lid: rec.id, rev: e.rev, kind: rec.kind, key: rec.phoneKey || rec.key, base: rec.ver || 0, item };
+      if (thumb && thumb.length <= 600_000) fields.thumb = thumb;
+      const ok = await this.d.send('put', fields);
+      if (ok) { e.sentAt = now; e.tries = (e.tries || 0) + 1; n++; }
+    }
+    await this.run(() => this.saveIndex());
+    return n;
+  }
+  flush() { return this.flushNow(false); }
+  onPhoneSeen() { return this.outbox.length ? this.flushNow(true) : Promise.resolve(0); }
+
+  /** The phone's answers to puts: {oks: [{pid, ok, te, key, ver}]}. */
+  async onPutOk(m) {
+    const list = Array.isArray(m && m.oks) ? m.oks.slice(0, 50) : [];
+    let n = 0;
+    await this.run(async () => {
+      for (const a of list) {
+        const e = a && this.outbox.find((x) => x.pid === a.pid);
+        if (!e) continue;
+        this.outbox = this.outbox.filter((x) => x !== e);
+        const rec = this.rec(e.id);
+        if (!rec) continue;
+        n++;
+        if (a.ok) {
+          if (typeof a.key === 'string' && ID.test(a.key)) rec.phoneKey = a.key;
+          rec.ver = Math.max(0, Math.round(num(a.ver)));
+          if ((rec.rev || 0) === e.rev) rec.dirty = false;
+          rec.state = rec.dirty ? '' : 'onphone';
+          rec.stateTe = str(a.te, 300);
+        } else { rec.state = 'failed'; rec.stateTe = str(a.te, 300) || 'ఫోన్ సేవ్ చేయలేకపోయింది.'; }
+      }
+      if (n) await this.saveIndex();
+    });
+    if (n) { this.d.log.info(`studio: the phone answered ${n} laptop change(s)`); this.changed(); }
+    return n;
+  }
+
+  // ---------------------------------------------------------------- 🏆 the hand-made 3D showpieces (₹0, read-only)
+
+  async showpieces() {
+    if (this.spCache) return this.spCache;
+    const out = [];
+    try {
+      for (const f of (await this.d.fs.readdir(this.d.showpieces)).filter((n) => /^[a-z0-9_-]{1,40}\.json$/.test(n)).sort()) {
+        try {
+          const b = JSON.parse(await this.d.fs.readFile(path.join(this.d.showpieces, f), 'utf8'));
+          out.push({ id: 'sp-' + f.slice(0, -5), title: str(b.title, 80) || f, what: str(b.what, 200), n: Array.isArray(b.parts) ? b.parts.length : 0 });
+        } catch { /* (a bad file is skipped) */ }
+      }
+    } catch { /* (no folder: none) */ }
+    this.spCache = out;
+    return out;
+  }
+
+  async showpiece(id) {
+    const name = String(id).slice(3);
+    if (!/^[a-z0-9_-]{1,40}$/.test(name) || !this.d.showpieces) return null;
+    try {
+      const b = JSON.parse(await this.d.fs.readFile(path.join(this.d.showpieces, name + '.json'), 'utf8'));
+      const item = clean('3d', { ...b, parts: (b.parts || []).map((p) => ({ ...p, label: String(p.status || p.id || '').split(' ')[0] })) });
+      return { v: 1, id, kind: '3d', key: id, origin: 'showpiece', title: item.title, sub: subOf('3d', item) + ' · 🏆 ₹0', item };
+    } catch { return null; }
   }
 }
 

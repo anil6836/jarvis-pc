@@ -101,13 +101,18 @@ function start() {
     await sync.init();
     // 3.2: 🛠️ 3D / 🎮 games / ⚡ circuits / 🔌 PCBs from the phone's studio shelf, kept here and opened big
     studio = new Studio({
-      dir: path.join(DATA, 'studio'), fs: fs.promises, log, now: () => Date.now(), emit: (t, d) => send(t, d),
+      dir: path.join(DATA, 'studio'), fs: fs.promises, log, now: () => Date.now(), emit: (t, d) => { send(t, d); if (t === 'studio' && viewers) viewers.notify(d); },
       open: (id) => (viewers ? viewers.open(id) : false),
       allowOpen: () => { const s = store.get(); return !s.pc || s.pc.allowPhone !== false; },
+      // 3.3A: circuits / PCBs made or changed here go to the phone (link kind "put"; the phone answers "put_ok")
+      send: (k, f) => (link ? link.sendSafe(k, f) : Promise.resolve(false)),
+      paired: () => !!link && link.status().status === 'paired',
+      showpieces: path.join(__dirname, '..', 'studios', 'showpieces'), newId: () => require('./linkcrypto').newId(),
     });
     await studio.init();
     viewers = new Viewers({
       electron: { BrowserWindow, session, ipcMain, shell, screen }, studio, log, fsp: fs.promises, packaged: app.isPackaged,
+      paired: () => !!link && link.status().status === 'paired',
       studiosDir: path.join(__dirname, '..', 'studios'), preload: path.join(__dirname, '..', 'preload', 'viewer.js'),
       icon: iconPath('icon.png'), saveDir: path.join(path.dirname(DATA), 'files'),
     });
@@ -126,7 +131,8 @@ function start() {
       onCommand: (m) => phoneCommand(m),
       onSync: (m) => sync.onSync(m),
       onPhoneHello: () => sync.request(true),
-      onPhoneSeen: () => sync.onPhoneSeen(),
+      onPhoneSeen: () => Promise.all([sync.onPhoneSeen(), studio.onPhoneSeen()]),
+      onPutOk: (m) => studio.onPutOk(m),
       onForget: (why) => sync.clear(why),
       onShow: async (m, age) => {   // (kept but not opened — late, or his switch off: a small Windows note so he knows)
         const r = await studio.onShow(m, age);
@@ -153,7 +159,7 @@ function start() {
     link.start();
     // 3.1: once a while after start, ask the phone what is new; waiting laptop changes are retried now and then.
     setTimeout(() => sync.request(false).catch((e) => log.warn('sync: ' + e.message)), 8e3);
-    setInterval(() => sync.flush().catch((e) => log.warn('sync: ' + e.message)), 30 * 60e3);
+    setInterval(() => { sync.flush().catch((e) => log.warn('sync: ' + e.message)); studio.flush().catch((e) => log.warn('studio: ' + e.message)); }, 30 * 60e3);
 
     setTimeout(checkUpdate, 20e3);
     setInterval(checkUpdate, 24 * 3600e3);
@@ -442,6 +448,16 @@ function start() {
       return ok ? { ok: true } : { ok: false, te: 'ఇది ల్యాప్‌టాప్‌లో దొరకలేదు.' };
     });
     handle('studio:remove', (id) => studio.remove(String(id || '')));
+    // 3.3A: made on the laptop (₹0)
+    handle('studio:new', async (kind) => {
+      try {
+        if (kind === 'lab') { const id = await studio.newLab(); return { ok: await viewers.open(id) }; }
+        if (kind === 'pcb') return { ok: await viewers.openNewPcb() };
+      } catch (e) { log.warn('studio: new ' + e.message); }
+      return { ok: false, te: 'తెరవలేకపోయాను.' };
+    });
+    handle('studio:showpieces', () => studio.showpieces());
+    handle('studio:tophone', (id) => studio.toPhone(String(id || '')));
 
     handle('confirm:answer', async (id, yes) => {
       const action = gate.answer(id);
