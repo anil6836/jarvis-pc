@@ -14,6 +14,7 @@
     applySettings(ns) { S = ns; applyWake(); banner(); },
     async refresh() { ST = await J.state(); S = ST.settings; banner(); },
     reloadChat, testVoice,
+    openPair: (make) => openSheet('pair', { make }),
   };
 
   // ---------- status line ----------
@@ -170,11 +171,11 @@
   V.onOutLevel = (lv) => { if (!V.capturing()) orb.setLevel(lv); };
 
   // ---------- sheets ----------
-  function openSheet(which) {
+  function openSheet(which, opts) {
     $('sheet').classList.remove('hidden');
-    $('sheetTitle').textContent = which === 'pair' ? '📱 ఫోన్‌తో జత' : '⚙️ Settings';
+    $('sheetTitle').textContent = which === 'pair' ? '📱 ఫోన్ జత' : '⚙️ Settings';
     const body = $('sheetBody'); body.dataset.which = which;
-    (which === 'pair' ? window.PairSheet : window.SettingsSheet).render(body);
+    (which === 'pair' ? window.PairSheet : window.SettingsSheet).render(body, opts || {});
   }
   function closeSheet() { $('sheet').classList.add('hidden'); $('sheetBody').textContent = ''; App.refresh(); }
 

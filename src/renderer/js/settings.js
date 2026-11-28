@@ -28,7 +28,7 @@
   }
 
   async function render(body) {
-    const st = await window.jarvis.state();
+    const st = await window.jarvis.state();   // includes st.link (phone pairing status)
     const s = st.settings;
     body.textContent = '';
     const save = async (partial, msgEl, okText) => {
@@ -37,6 +37,15 @@
       if (msgEl) { msgEl.className = 'msgline ok'; msgEl.textContent = okText || '✓ సేవ్ అయింది'; }
       return ns;
     };
+
+    // ---- phone pairing (the phone app's own steps name this exact path) ----
+    const ls = st.link || { status: 'none' };
+    const linkLine = ls.status === 'paired' ? `✅ జత అయింది: ${ls.phoneName || 'ఫోన్'}` : ls.status === 'waiting' ? '⏳ QR తయారైంది — ఫోన్ కోసం ఎదురుచూపు' : '— ఇంకా జత లేదు';
+    body.append(sec('📱 ఫోన్ జత', 'ఫోన్ Jarvis లో 💻 ల్యాప్‌టాప్ జత తెరిచి, ఇక్కడి QR ని స్కాన్ చేస్తే రెండూ జత అవుతాయి.',
+      el('div', { class: 'row' }, el('span', { class: 'have' + (ls.status === 'paired' ? ' yes' : ''), text: linkLine }), el('span', { class: 'grow' }),
+        ls.status === 'paired'
+          ? el('button', { class: 'btn dim', text: '📱 ఫోన్ జత తెరువు', onclick: () => window.App.openPair(false) })
+          : el('button', { class: 'btn', text: '🔲 QR తయారుచేయి', onclick: () => window.App.openPair(true) }))));
 
     // ---- keys ----
     const keyRows = [];

@@ -22,9 +22,10 @@
     for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) g.fillRect((c + quiet) * scale, (r + quiet) * scale, scale, scale);
   }
 
-  async function render(body) {
+  async function render(body, opts) {
     const st = await window.jarvis.link.status();
     body.textContent = '';
+    const makeNow = !!(opts && opts.make);
     const intro = el('div', { class: 'callout blue', text: 'ఉదాహరణ: ఇంటి తాళం చెవికి ఒకే ఒక్క నకలు చేసి మీ ఫోన్‌కి ఇస్తున్నట్టు. ఈ QR ని ఫోన్ ఒక్కసారి చూస్తుంది; తర్వాత ఫోన్ Jarvis, ల్యాప్‌టాప్ Jarvis మధ్య మాటలు తాళం వేసి వెళ్తాయి — మధ్యలో ఎవరూ (ntfy relay కూడా) చదవలేరు.' });
 
     if (st.status === 'paired') {
@@ -32,7 +33,7 @@
       const msg = el('div', { class: 'msgline' });
       body.append(intro,
         el('div', { class: 'callout green' }, el('b', { text: `✅ జత అయింది: ${st.phoneName || 'ఫోన్'}` }), el('div', { class: 'path', text: when })),
-        el('p', { class: 'note', text: 'ఫోన్‌తో పనులు (వాచ్ నుంచి ల్యాప్‌టాప్ లాక్ లాంటివి) తరువాతి దశల్లో వస్తాయి.' }),
+        el('p', { class: 'note', text: 'ఫోన్ నుంచి "ల్యాప్‌టాప్ ఆన్‌లో ఉందా?" అని అడిగితే ఇది జవాబు ఇస్తుంది. ఫోన్ / వాచ్ నుంచి ల్యాప్‌టాప్ పనులు (లాక్ లాంటివి) తరువాతి దశల్లో వస్తాయి.' }),
         el('div', { class: 'row' }, el('button', { class: 'btn danger', text: '🔓 జత తీసేయి', onclick: async () => {
           msg.textContent = 'తీసేస్తున్నాను…'; await window.jarvis.link.unpair(); render(body);
         } })), msg);
@@ -48,9 +49,10 @@
     body.append(intro,
       el('ol', { class: 'steps' },
         el('li', { text: 'కింద "QR తయారుచేయి" నొక్కండి.' }),
-        el('li', { text: 'ఫోన్ Jarvis లో "💻 ల్యాప్‌టాప్ జత" తెరిచి ఆ QR ని స్కాన్ చేయండి (ఫోన్ వైపు భాగం ఫోన్ అప్‌డేట్‌లో వస్తుంది).' }),
+        el('li', { text: 'ఫోన్ Jarvis లో "💻 ల్యాప్‌టాప్ జత" తెరిచి ఆ QR ని స్కాన్ చేయండి (ఫోన్ Jarvis కొత్త వెర్షన్‌లో ఉంటుంది).' }),
         el('li', { text: 'రెండిట్లో "జత అయింది" కనిపిస్తుంది.' })),
       el('div', { class: 'row' }, el('button', { class: 'btn', text: '🔲 QR తయారుచేయి', onclick: () => fresh(body, intro) })), errLine);
+    if (makeNow) fresh(body, intro);   // came from Settings: 📱 ఫోన్ జత → QR తయారుచేయి
   }
 
   async function fresh(body, intro) {
@@ -75,7 +77,7 @@
       el('div', { class: 'callout red', text: '🔒 ఈ QR తాళం చెవి లాంటిది: ఫోటో తీసి ఎవరికీ పంపకండి, ఏ AI కీ / చాట్‌కీ చూపించకండి. మీ ఫోన్ Jarvis తో మాత్రమే స్కాన్ చేయండి.' }),
       el('div', { class: 'qr-box' }, frame, el('div', { class: 'substatus' }, el('span', { class: 'wait' }), document.createTextNode('ఫోన్ కోసం ఎదురుచూస్తున్నాను…'))),
       el('ol', { class: 'steps' },
-        el('li', { text: 'ఫోన్ Jarvis → 💻 ల్యాప్‌టాప్ జత → 📷 స్కాన్.' }),
+        el('li', { text: 'ఫోన్ Jarvis → 💻 ల్యాప్‌టాప్ జత → ఈ QR ని స్కాన్ చేయండి.' }),
         el('li', { text: 'స్కాన్ అయ్యాక ఇక్కడ "✅ జత అయింది" వస్తుంది (ల్యాప్‌టాప్‌కి ఇంటర్నెట్ ఉండాలి).' })),
       el('div', { class: 'row' },
         el('button', { class: 'btn dim', text: '🔄 కొత్త QR', onclick: () => fresh(body, intro) }),

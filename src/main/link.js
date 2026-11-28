@@ -88,7 +88,10 @@ class Link {
     if (ev.id) { this.st.lastId = ev.id; }
     const obj = L.open(this.keys, L.DIR_TO_PC, ev.message);
     if (!obj) { this.d.log.warn('link: a message that is not ours (dropped)'); return; }
-    const ok = L.fresh(obj, Number(ev.time) || Math.floor(this.now() / 1000), Math.floor(this.now() / 1000), this.seen);
+    let ok = L.fresh(obj, Number(ev.time) || Math.floor(this.now() / 1000), Math.floor(this.now() / 1000), this.seen);
+    // A "bye" may be read late (the other side was offline). Accept it at any age: it is still locked with our
+    // key, never accepted twice, and after a bye the key is gone, so an old bye can never end a NEW pairing.
+    if (ok === 'old' && obj.k === 'bye' && /^[0-9a-f]{16}$/.test(obj.id) && !this.seen.has(obj.id)) { this.seen.add(obj.id); ok = 'ok'; }
     if (ok !== 'ok') { this.d.log.warn(`link: ${obj.k || '?'} dropped (${ok})`); return; }
     const me = { name: this.pcName(), app: this.d.version };
     if (obj.k === 'hello') {

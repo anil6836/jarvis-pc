@@ -229,7 +229,8 @@ test('link: QR → phone hello → paired, ping → pong, replay dropped, bye fo
   await link.handle(fromPhone('ping', {}, undefined) && { ...fromPhone('ping', {}), time: 1764300000 + 999 });
   assert.strictEqual(posts.length, 2, 'old / skewed dropped');
   assert.ok(stateObj.status === 'paired' && !JSON.stringify(stateObj).includes(phone.K.toString('base64')), 'key not in plain state');
-  await link.handle(fromPhone('bye', {}));
+  const oldBye = { event: 'message', id: 'late', time: 1764300000 + 5000, message: L.seal(pk, L.DIR_TO_PC, { v: 1, id: L.newId(), t: 1764300000 - 4000, k: 'bye' }) };
+  await link.handle(oldBye);   // a bye read late (> 300 s old) still ends the pairing
   assert.strictEqual(link.status().status, 'none'); assert.strictEqual(await st.getSecret(path.join(d, 'lk.json'), 'k'), '');
   const again = await new Link({ fetch: async () => ({ ok: false }), secret: { get: () => st.getSecret(path.join(d, 'lk.json'), 'k'), set: async () => {} }, state: { read: () => ({ status: 'paired', phoneName: 'x' }), write() {} }, log: { info() {}, warn() {} }, emit() {}, version: '1' }).init();
   assert.strictEqual(again.status().status, 'none', 'no key on disk → not paired');
