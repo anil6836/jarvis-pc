@@ -16,7 +16,7 @@ const L = require('./linkcrypto');
 
 const RELAY = 'https://ntfy.sh';
 const STALL_MS = 100e3;   // ntfy sends keepalives every ~45 s; nothing for 100 s = reconnect
-const ANY_AGE = new Set(['bye', 'sync', 'show', 'put_ok']);   // may be read late; still locked, still never twice
+const ANY_AGE = new Set(['bye', 'sync', 'show', 'put_ok', 'money']);   // may be read late; still locked, still never twice
 const FILE_MAX = 16 * 1024 * 1024;
 const WINDOW_S = 300;   // (the normal freshness window, as in linkcrypto.fresh)
 
@@ -174,6 +174,10 @@ class Link {
       // 3.3A: the phone saved (or could not save) circuits / PCBs made or changed here
       if (this.st.status !== 'paired') { this.d.log.warn('link: put_ok before hello (ignored)'); return; }
       try { if (this.d.onPutOk) await this.d.onPutOk(obj); } catch (e) { this.d.log.warn('link: put_ok failed ' + e.message); }
+    } else if (obj.k === 'money') {
+      // 🎨 3.3C: the phone's studio month (spent, its limit) and which laptop studio jobs it has counted
+      if (this.st.status !== 'paired') { this.d.log.warn('link: money before hello (ignored)'); return; }
+      try { if (this.d.onMoney) await this.d.onMoney(obj); } catch (e) { this.d.log.warn('link: money failed ' + e.message); }
     } else if (obj.k === 'bye') {
       await this.forget('the phone said bye');
       this.d.emit('link-bye', {});

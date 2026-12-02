@@ -1,6 +1,6 @@
 'use strict';
 // Jarvis PC — main process. Window, tray, hotkey, settings, AI calls, phone link, running the laptop (phase 2).
-const { app, BrowserWindow, Tray, Menu, ipcMain, protocol, net, safeStorage, shell, globalShortcut, nativeImage, session, Notification, desktopCapturer, screen } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, protocol, net, safeStorage, shell, globalShortcut, nativeImage, session, Notification, desktopCapturer, screen, dialog } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -28,6 +28,8 @@ const modeltest = require('./modeltest');
 const { Sync } = require('./sync');
 const { Studio } = require('./studio');
 const { Viewers } = require('./studioview');
+const { Money } = require('./money');
+const { StudioJobs } = require('./studiojobs');
 
 const ROOT = path.join(__dirname, '..', '..');      // app root (inside app.asar when installed)
 const RENDERER = path.join(__dirname, '..', 'renderer');
@@ -71,7 +73,7 @@ function start() {
     encrypt: (s) => safeStorage.encryptStringAsync(s),
     decrypt: async (b) => { const r = await safeStorage.decryptStringAsync(b); return typeof r === 'string' ? r : r.result; },
   };
-  let store = null, link = null, helper = null, pc = null, jobs = null, turns = null, sync = null, studio = null, viewers = null;
+  let store = null, link = null, helper = null, pc = null, jobs = null, turns = null, sync = null, studio = null, viewers = null, money = null, studioAi = null;
   const SYNC_FILE = path.join(DATA, 'sync.lock.json');   // 3.1: his notes / memories / missions / diary mirror, Windows-locked
   const CHAT_FILE = path.join(DATA, 'chat.json');
   let chat = [];   // [{role:'user'|'assistant', text, via, at}]
@@ -110,9 +112,23 @@ function start() {
       showpieces: path.join(__dirname, '..', 'studios', 'showpieces'), newId: () => require('./linkcrypto').newId(),
     });
     await studio.init();
-    viewers = new Viewers({
-      electron: { BrowserWindow, session, ipcMain, shell, screen }, studio, log, fsp: fs.promises, packaged: app.isPackaged,
+    // 🎨 3.3C: the studios' AI on the laptop (his own keys, his pick) — one monthly limit with the phone (money.js)
+    money = new Money({
+      dir: path.join(DATA, 'studio'), fs: fs.promises, log, now: () => Date.now(), newId: () => require('./linkcrypto').newId(),
+      send: (k, f) => (link ? link.sendSafe(k, f) : Promise.resolve(false)),
       paired: () => !!link && link.status().status === 'paired',
+      emit: (t, d) => send(t, d),
+    });
+    await money.init();
+    studioAi = new StudioJobs({
+      settings: () => store.get(), key: (p) => store.key(p), fetch: fetchFn, money, log, now: () => Date.now(),
+      listModels: (prov) => ai.listModels(aiCtx(), prov, 'brain'),
+    });
+    viewers = new Viewers({
+      electron: { BrowserWindow, session, ipcMain, shell, screen, dialog }, studio, log, fsp: fs.promises, packaged: app.isPackaged,
+      paired: () => !!link && link.status().status === 'paired',
+      ai: studioAi,
+      setStudioModel: (which, id) => { const s = store.save({ studio: { ...store.get().studio, [which]: id } }); log.info(`settings: studio AI ${which} = ${id || '(none)'}`); send('settings', s); return s; },
       studiosDir: path.join(__dirname, '..', 'studios'), preload: path.join(__dirname, '..', 'preload', 'viewer.js'),
       icon: iconPath('icon.png'), saveDir: path.join(path.dirname(DATA), 'files'),
     });
@@ -131,9 +147,10 @@ function start() {
       onCommand: (m) => phoneCommand(m),
       onSync: (m) => sync.onSync(m),
       onPhoneHello: () => sync.request(true),
-      onPhoneSeen: () => Promise.all([sync.onPhoneSeen(), studio.onPhoneSeen()]),
+      onPhoneSeen: () => Promise.all([sync.onPhoneSeen(), studio.onPhoneSeen(), money.onPhoneSeen()]),
       onPutOk: (m) => studio.onPutOk(m),
-      onForget: (why) => sync.clear(why),
+      onMoney: (m) => money.onMoney(m),
+      onForget: (why) => { money.forget().catch(() => {}); return sync.clear(why); },
       onShow: async (m, age) => {   // (kept but not opened — late, or his switch off: a small Windows note so he knows)
         const r = await studio.onShow(m, age);
         if (r.ok && !r.opened) notify('🗂️ ' + r.te);
@@ -159,7 +176,12 @@ function start() {
     link.start();
     // 3.1: once a while after start, ask the phone what is new; waiting laptop changes are retried now and then.
     setTimeout(() => sync.request(false).catch((e) => log.warn('sync: ' + e.message)), 8e3);
-    setInterval(() => { sync.flush().catch((e) => log.warn('sync: ' + e.message)); studio.flush().catch((e) => log.warn('studio: ' + e.message)); }, 30 * 60e3);
+    setTimeout(() => money.ask(false).catch((e) => log.warn('money: ' + e.message)), 10e3);   // 🎨 the phone's month and limit
+    setInterval(() => {
+      sync.flush().catch((e) => log.warn('sync: ' + e.message));
+      studio.flush().catch((e) => log.warn('studio: ' + e.message));
+      money.flush().catch((e) => log.warn('money: ' + e.message));
+    }, 30 * 60e3);
 
     setTimeout(checkUpdate, 20e3);
     setInterval(checkUpdate, 24 * 3600e3);
@@ -458,6 +480,13 @@ function start() {
     });
     handle('studio:showpieces', () => studio.showpieces());
     handle('studio:tophone', (id) => studio.toPhone(String(id || '')));
+    // 🎨 3.3C: the studios' AI (Settings → 🎨 స్టూడియో మెదడు)
+    handle('studio:money', () => ({ view: money.view(), line: money.line() }));
+    handle('studio:ask', async () => {
+      if (!link || link.status().status !== 'paired') return { ok: false, te: 'ఫోన్ జత లేదు.' };
+      return (await money.ask(true)) ? { ok: true, te: 'ఫోన్‌ని అడిగాను. ఫోన్‌లో Jarvis తెరిస్తే వెంటనే, లేకపోతే అరగంటలో వస్తుంది.' } : { ok: false, te: 'ఇప్పుడు ఫోన్‌కి చేరలేదు (ఇంటర్నెట్ చూడండి).' };
+    });
+    handle('studio:models', (which) => studioAi.models(['workshop', 'pcb', 'lab'].includes(which) ? which : 'workshop', 'new', '', 0));
 
     handle('confirm:answer', async (id, yes) => {
       const action = gate.answer(id);

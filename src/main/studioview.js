@@ -5,6 +5,8 @@
 // windows, no frame may go anywhere but the studio pages themselves. The AI-written code of a 3D model or a game still runs
 // only inside the stage's sandboxed frame (the phone's harness), exactly as on the phone; only our viewer page gets the small
 // bridge (preload/viewer.js). Saved pictures and factory files go to Jarvis PC's own "files" folder on D:.
+// 🎨 3.3C: a PCB / circuit window may ask Jarvis PC for its studio AI (studiojobs.js): the page never sees a key, never
+// reaches the network itself — Jarvis PC makes the one request to his chosen company and hands the answer back.
 const path = require('node:path');
 const { studioFile, typeOf } = require('./studio');
 
@@ -12,6 +14,10 @@ const BLOCK = ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*', 'file://*/*
 const SAVE_MAX = 40 * 1024 * 1024;
 const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const FOLDER = { '3d': '3D', game: 'Games', lab: 'Circuits', pcb: 'PCB' };
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,79}$/;
+
+/** What a viewer shows: '3d' | 'game' | 'lab' | 'pcb' (a showpiece is '3d'). */
+function kindOf(v) { const k = v.fresh || String(v.id || '').split('-')[0]; return k === 'sp' ? '3d' : k; }
 
 /** A safe Windows file name for a picture / factory file, or null. Pure. */
 function safeFile(name) {
@@ -33,7 +39,8 @@ function frameOk(url) {
 }
 
 class Viewers {
-  /** d: { electron: { BrowserWindow, session, ipcMain, shell, screen }, studio, log, studiosDir, preload, icon, saveDir, fsp, packaged } */
+  /** d: { electron: { BrowserWindow, session, ipcMain, shell, screen, dialog }, studio, log, studiosDir, preload, icon, saveDir, fsp, packaged,
+   *      paired(), ai (StudioJobs), setStudioModel(which, id) } */
   constructor(d) { this.d = d; this.wins = new Map(); this.saved = new Set(); this.ses = null; }
 
   setup() {
@@ -114,7 +121,14 @@ class Viewers {
     win.on('enter-full-screen', () => { if (!wc.isDestroyed()) wc.send('viewer:full', true); });
     win.on('leave-full-screen', () => { if (!wc.isDestroyed()) wc.send('viewer:full', false); });
     wc.on('render-process-gone', (_e, det) => this.d.log.warn('studio: a viewer page stopped: ' + (det && det.reason)));
-    win.on('close', () => {   // 3.3A: what he changed here goes to the phone when the window closes
+    win.on('close', (e) => {   // 3.3A: what he changed here goes to the phone when the window closes
+      if (this.d.ai && this.d.ai.busy(wcId) && !win.forceClose) {   // 🎨 an AI job still running: asked first (what it used still costs)
+        e.preventDefault();
+        const r = this.d.electron.dialog.showMessageBoxSync(win, { type: 'question', buttons: ['ఉండు', 'మూసేయి'], defaultId: 0, cancelId: 0, title: 'Jarvis PC',
+          message: 'AI తయారీ ఇంకా నడుస్తోంది', detail: 'మూసేస్తే అది ఆగిపోతుంది (ఇప్పటిదాకా అయిన ఖర్చు పడుతుంది). మూసేయాలా?' });
+        if (r === 1) { this.d.ai.stop(wcId); win.forceClose = true; setTimeout(() => { if (!win.isDestroyed()) win.close(); }, 50); }
+        return;
+      }
       const v = this.wins.get(wcId);
       const r = v && v.id && this.d.studio.rec(v.id);
       if (r && r.dirty && (r.kind === 'lab' || r.kind === 'pcb') && this.d.paired()) {
@@ -163,6 +177,38 @@ class Viewers {
       if (r && r.item) { v.id = 'pcb-' + key; this.notify(this.d.studio.list()); }
       return r && r.item ? r.item.design : null;
     });
+    // 🎨 3.3C: the studio AI for this window (🔌 PCB / ⚡ circuit lab); events come back as 'viewer:ai'
+    const studioOf = (v) => { const k = kindOf(v); return k === 'pcb' || k === 'lab' ? k : null; };
+    const evTo = (v) => (m) => { if (!v.win.isDestroyed()) v.win.webContents.send('viewer:ai', m); };
+    on('viewer:aiquote', (v, kind, words, chars) => {
+      const w = studioOf(v);
+      if (!w) return { kind, ok: false, why: 'ఇక్కడ AI లేదు.' };
+      return this.d.ai.quote(w, String(kind || 'new'), String(words || '').slice(0, 3000), Math.max(0, Number(chars) | 0));
+    });
+    on('viewer:aiask', (v, kind, words, design) => {
+      if (studioOf(v) !== 'pcb') return false;
+      this.d.ai.pcb(v.win.webContents.id, String(kind || ''), String(words || ''), typeof design === 'string' ? design : null, evTo(v))
+        .catch((e) => { this.d.log.warn('studio AI: ' + e.message); evTo(v)({ t: 'aidone', kind, ok: false, fail: 'పని కాలేదు: ' + e.message, cost: '₹0', voice: false }); });
+      return true;
+    });
+    on('viewer:labquote', (v, words, board) => (studioOf(v) === 'lab' ? this.d.ai.labQuote(String(words || '').slice(0, 3000), board && typeof board === 'object' ? board : null) : null));
+    on('viewer:labask', (v, words, board) => {
+      if (studioOf(v) !== 'lab') return false;
+      this.d.ai.lab(v.win.webContents.id, String(words || ''), board && typeof board === 'object' ? board : null, evTo(v))
+        .catch((e) => { this.d.log.warn('studio AI: ' + e.message); evTo(v)({ t: 'labdone', ok: false, fail: 'పని కాలేదు: ' + e.message, cost: '₹0' }); });
+      return true;
+    });
+    on('viewer:aistop', (v) => this.d.ai.stop(v.win.webContents.id));
+    on('viewer:aimodels', (v, kind, words, chars) => {
+      const w = studioOf(v);
+      return w ? this.d.ai.models(w, String(kind || 'new'), String(words || '').slice(0, 3000), Math.max(0, Number(chars) | 0)) : { list: [], notes: [] };
+    });
+    on('viewer:setmodel', (v, id) => {   // (his pick in the 🔁 list: this studio's own box; the workshop's stays as it was)
+      const w = studioOf(v), m = String(id || '').trim();
+      if (!w || !MODEL_ID.test(m)) return { ok: false };
+      this.d.setStudioModel(w, m);
+      return { ok: true, te: `✓ ${w === 'pcb' ? '🔌 PCB స్టూడియో' : '⚡ సర్క్యూట్ ల్యాబ్'} AI: ${m} (వర్క్‌షాప్ AI మారలేదు)` };
+    });
     on('viewer:screen', (v) => {
       const k = (screen.getDisplayMatching(v.win.getBounds()) || {}).scaleFactor || 1;
       return { xdpi: 96 * k, ydpi: 96 * k, density: k, k: 1 };
@@ -179,7 +225,7 @@ class Viewers {
     if (!buf || !buf.length || buf.length > SAVE_MAX) return { ok: false, te: 'ఫైల్ సరిగ్గా లేదు' };
     if (n.ext === '.png' && !(buf[0] === 0x89 && buf.slice(1, 4).toString() === 'PNG')) return { ok: false, te: 'ఫోటో సరిగ్గా లేదు' };
     if (n.ext === '.zip' && !(buf[0] === 0x50 && buf[1] === 0x4b)) return { ok: false, te: 'zip సరిగ్గా లేదు' };
-    const dir = path.join(this.d.saveDir, FOLDER[v.id.split('-')[0]] || 'Other');
+    const dir = path.join(this.d.saveDir, FOLDER[kindOf(v)] || 'Other');
     await this.d.fsp.mkdir(dir, { recursive: true });
     let f = path.join(dir, n.base + n.ext);
     for (let i = 2; i < 200; i++) {
@@ -193,4 +239,4 @@ class Viewers {
   }
 }
 
-module.exports = { Viewers, safeFile, frameOk };
+module.exports = { Viewers, safeFile, frameOk, kindOf };

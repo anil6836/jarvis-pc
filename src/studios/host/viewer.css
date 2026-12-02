@@ -28,3 +28,34 @@ body { display: flex; flex-direction: column; }
 .toast button { font: inherit; font-size: 12.5px; color: #fff; background: #155690; border: 1px solid #2a86d4; border-radius: 8px; padding: 4px 9px; cursor: pointer; }
 body.full #bar { display: none; }
 body.full .hint { display: none; }
+/* 🎨 3.3C: the circuit lab's AI box, and the 🔁 studio AI list */
+.aibar { display: none; flex: none; background: #08111b; border-bottom: 1px solid #12253a; padding: 7px 12px 6px; }
+.aibar.on { display: block; }
+.airow { display: flex; gap: 8px; align-items: center; }
+.airow input { flex: 1 1 auto; min-width: 0; font: inherit; font-size: 14px; color: var(--text); background: #0d1a29; border: 1px solid var(--line); border-radius: 9px; padding: 7px 10px; }
+.airow input:focus { outline: 2px solid rgba(68, 216, 255, .55); outline-offset: 0; }
+.airow button { font: inherit; font-size: 13px; color: var(--text); background: #101d2c; border: 1px solid var(--line); border-radius: 9px; padding: 7px 12px; cursor: pointer; white-space: nowrap; }
+.airow button.main { background: linear-gradient(180deg, #1d6fb8, #155690); border-color: #2a86d4; color: #fff; font-weight: 600; }
+.airow button.warn { border-color: rgba(255, 207, 90, .6); color: var(--gold); }
+.airow button:disabled { opacity: .5; cursor: default; }
+.aiquote { margin-top: 5px; color: var(--muted); font-size: 12.5px; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.aiquote .mo { color: #6f93a9; }
+.aiquote .why { flex-basis: 100%; color: var(--gold); }
+.aiquote .small { flex-basis: 100%; color: #5f8197; font-size: 12px; }
+.linkish { font: inherit; font-size: 12.5px; background: none; border: 0; color: var(--cyan); cursor: pointer; padding: 0; text-decoration: underline; }
+.pick { position: fixed; inset: 0; background: rgba(2, 6, 10, .62); display: none; align-items: center; justify-content: center; z-index: 10; }
+.pick.on { display: flex; }
+.pickbox { width: min(620px, 92vw); max-height: 82vh; display: flex; flex-direction: column; background: #0b1522; border: 1px solid rgba(68, 216, 255, .4); border-radius: 14px; box-shadow: 0 12px 40px rgba(0, 0, 0, .55); }
+.pickhead { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px 4px; font-size: 15.5px; }
+.pickhead button { font: inherit; background: none; border: 0; color: var(--muted); font-size: 16px; cursor: pointer; }
+.picksub { padding: 0 14px 10px; color: var(--muted); font-size: 12.5px; border-bottom: 1px solid var(--line); }
+.picklist { overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 4px; }
+.pickrow { display: grid; grid-template-columns: 1fr auto; grid-template-areas: "n c" "i c"; text-align: left; font: inherit; color: var(--text); background: #0f1b2a; border: 1px solid #16304a; border-radius: 10px; padding: 7px 11px; cursor: pointer; }
+.pickrow:hover { border-color: rgba(68, 216, 255, .55); }
+.pickrow.cur { border-color: #2a86d4; background: #10243a; }
+.pickrow .pn { grid-area: n; font-weight: 600; font-size: 13.5px; }
+.pickrow .pi { grid-area: i; color: var(--muted); font-size: 11.5px; }
+.pickrow .pc { grid-area: c; align-self: center; color: var(--ok); font-variant-numeric: tabular-nums; padding-left: 12px; }
+.pickhint { padding: 4px 6px 6px; color: var(--cyan); font-size: 12.5px; }
+.picknote { padding: 2px 6px; color: var(--muted); font-size: 11.5px; }
+body.full .aibar { display: none; }

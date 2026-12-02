@@ -3,6 +3,8 @@
 // came from his phone (or 3.3A: made here — a new circuit, a ready PCB, a 🏆 showpiece). Things only the phone can do (its
 // AI, camera, mic, sharing) are said plainly; this window has no network. 3.3A: a circuit or a PCB changed here is kept on the
 // laptop at once and goes to his phone on 📱 (or when this window closes) — through Jarvis PC, never from this page.
+// 🎨 3.3C: the PCB studio's and the circuit lab's AI on the laptop: the cost first, his tap, Jarvis PC asks his chosen AI with
+// the laptop's own keys (this page never sees a key and has no network), the month's limit shared with his phone.
 (function () {
   'use strict';
   const jv = window.jv;
@@ -10,9 +12,11 @@
   const PAGE = { '3d': 'jstudio://workshop/harness.html', game: 'jstudio://games/harness.html', lab: 'jstudio://circuit/lab.html', pcb: 'jstudio://pcb/pcb.html' };
   const KIND_TE = { '3d': '🛠️ 3D', game: '🎮 ఆట', lab: '⚡ సర్క్యూట్', pcb: '🔌 PCB' };
   const PHONE_ONLY = '📱 ఇది ఫోన్‌లోనే పనిచేస్తుంది (ల్యాప్‌టాప్‌లో చూడటానికి మాత్రమే).';
-  const AI_ONLY = '🤖 AI పనులు ఫోన్‌లోనే — ఫోన్‌లో అడగండి. ల్యాప్‌టాప్ ఏ AI నీ పిలవదు, ఖర్చు ₹0.';
+  const AI_ONLY = '🤖 ఈ AI పని ఇంకా ఫోన్‌లోనే — ఫోన్‌లో అడగండి. (ల్యాప్‌టాప్‌లో 🔌 PCB, ⚡ సర్క్యూట్ AI పనిచేస్తాయి.)';
+  const STUDIO_TE = { pcb: '🔌 PCB స్టూడియో', lab: '⚡ సర్క్యూట్ ల్యాబ్' };
+  const PICK_WHAT = { new: 'ఐడియా నుంచి ఒక కొత్త బోర్డ్‌కి ఖర్చు', edit: 'ఈ బోర్డ్‌లో ఒక మార్పుకి ఖర్చు', help: '✅ చెక్ లో తప్పులకి AI సహాయం ఖర్చు', review: '👨‍🔧 సీనియర్ ఇంజనీర్ రివ్యూ ఖర్చు' };
   let rec = null, it = null, kind = '', port = null, frame = null;
-  const st = { startAt: 0, spin: true, apart: false, labels: true, night: false, full: false, ok: 0, bad: [], playing: false, paused: false, muted: false, best: 0, toldEdits: false };
+  const st = { quietUntil: 0, startAt: 0, spin: true, apart: false, labels: true, night: false, full: false, ok: 0, bad: [], playing: false, paused: false, muted: false, best: 0, toldEdits: false };
   const reqs = {};   // snap requests waiting for their picture
 
   // ------------------------------------------------------------ small helpers
@@ -74,10 +78,58 @@
   function keep(patch, now) {
     clearTimeout(saveT);
     const go = async () => {
-      try { const s = await jv.changed(patch); if (s && s.id) { rec.id = s.id; phoneLook(s); if (s.dirty) status(kind === 'pcb' ? '🔌 మార్పులు ల్యాప్‌టాప్‌లో సేవ్ అయ్యాయి · ₹0' : '⚡ మార్పులు ల్యాప్‌టాప్‌లో సేవ్ అయ్యాయి · ₹0', 'good'); } }
+      try { const s = await jv.changed(patch); if (s && s.id) { rec.id = s.id; phoneLook(s); if (s.dirty && Date.now() > st.quietUntil) status(kind === 'pcb' ? '🔌 మార్పులు ల్యాప్‌టాప్‌లో సేవ్ అయ్యాయి · ₹0' : '⚡ మార్పులు ల్యాప్‌టాప్‌లో సేవ్ అయ్యాయి · ₹0', 'good'); } }
       catch (e) { status('⚠️ ల్యాప్‌టాప్‌లో సేవ్ కాలేదు: ' + (e && e.message ? e.message.replace(/^.*Error: /, '') : ''), 'bad'); }
     };
     if (now) go(); else saveT = setTimeout(go, 1200);
+  }
+
+  // ------------------------------------------------------------ 🎨 3.3C: 🔁 his studio AI (each model with this job's cost, cheapest first)
+
+  async function pickModel(which, kind, words, chars, after) {
+    const sh = $('pick');
+    sh.textContent = '';
+    const box = document.createElement('div');
+    box.className = 'pickbox';
+    const head = document.createElement('div');
+    head.className = 'pickhead';
+    const h = document.createElement('b');
+    h.textContent = '🤖 ' + STUDIO_TE[which] + ' AI ఎంచుకోండి';
+    const x = document.createElement('button');
+    x.type = 'button'; x.textContent = '✕'; x.title = 'మూసేయి'; x.onclick = () => sh.classList.remove('on');
+    head.append(h, x);
+    const sub = document.createElement('div');
+    sub.className = 'picksub';
+    sub.textContent = (which === 'lab' ? (kind === 'edit' ? 'ఈ బోర్డ్‌లో మార్పుకి ఖర్చు' : 'ఒక కొత్త సర్క్యూట్ బోర్డ్‌కి ఖర్చు') : (PICK_WHAT[kind] || PICK_WHAT.new))
+      + ' · మీ ల్యాప్‌టాప్ keys తో · Jarvis తనంతట ఎంచుకోదు';
+    const list = document.createElement('div');
+    list.className = 'picklist';
+    list.textContent = 'మోడల్స్ తెస్తున్నాను…';
+    box.append(head, sub, list);
+    sh.appendChild(box);
+    sh.classList.add('on');
+    let r;
+    try { r = await jv.aiModels(kind, words, chars); } catch { r = { list: [], notes: ['లిస్ట్ రాలేదు'] }; }
+    list.textContent = '';
+    if (r.phone) { const p = document.createElement('div'); p.className = 'pickhint'; p.textContent = '📱 ఫోన్‌లో ఈ స్టూడియోకి: ' + r.phone; list.appendChild(p); }
+    for (const m of r.list || []) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'pickrow' + (m.id === r.cur ? ' cur' : '');
+      const a = document.createElement('span'); a.className = 'pn'; a.textContent = m.label;
+      const i = document.createElement('span'); i.className = 'pi'; i.textContent = m.id + (m.id === r.cur ? ' · ఇప్పుడు ఇదే' : '') + (m.id === r.phone ? ' · 📱 ఫోన్‌లో ఇదే' : '');
+      const c = document.createElement('span'); c.className = 'pc'; c.textContent = m.money;
+      b.append(a, i, c);
+      b.onclick = async () => {
+        const s2 = await jv.setModel(m.id);
+        sh.classList.remove('on');
+        if (s2 && s2.ok) toast(s2.te, 5000);
+        after();
+      };
+      list.appendChild(b);
+    }
+    if (!(r.list || []).length) { const n = document.createElement('div'); n.className = 'pickhint'; n.textContent = 'మోడల్స్ దొరకలేదు. ⚙️ Settings → 🔑 Keys లో OpenAI / Anthropic / Gemini key పెట్టండి.'; list.appendChild(n); }
+    for (const t of r.notes || []) { const n = document.createElement('div'); n.className = 'picknote'; n.textContent = t; list.appendChild(n); }
   }
 
   function common() {
@@ -172,20 +224,116 @@
       button('📸 ఫోటో', 'సర్క్యూట్ PNG గా సేవ్', () => send({ t: 'snap', req: newReq('lab'), w: 1600 }));
       phoneButton();
       $('hint').textContent = '🖱️ భాగాలు పెట్టి వైర్లు కలపండి, స్విచ్‌లు నొక్కి చూడండి · మార్పులు ల్యాప్‌టాప్‌లో వెంటనే సేవ్ · 📱 (లేదా window మూసినప్పుడు) ఫోన్‌కి';
+      LAB.bar();
     },
-    board: null, picT: 0,
+    board: null, picT: 0, seq: 0, asked: {}, busy: false, quoteT: 0, t0: 0, money: '', model: '',
+    /** 🎨 3.3C: his words (₹0 small changes on the page itself; else his studio AI, the cost shown above the box). */
+    bar() {
+      const b = $('aibar');
+      b.classList.add('on');
+      const row = document.createElement('div');
+      row.className = 'airow';
+      const inp = document.createElement('input');
+      inp.id = 'aiin'; inp.type = 'text'; inp.maxLength = 1500; inp.spellcheck = false;
+      inp.addEventListener('input', () => { clearTimeout(LAB.quoteT); LAB.quoteT = setTimeout(() => LAB.quote(), 450); });
+      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); LAB.go(); } });
+      const go = document.createElement('button');
+      go.id = 'aigo'; go.type = 'button'; go.className = 'main'; go.textContent = '⚡ గీయి'; go.onclick = () => LAB.go();
+      const stop = document.createElement('button');
+      stop.id = 'aistop'; stop.type = 'button'; stop.className = 'warn'; stop.textContent = '⏹ ఆపు'; stop.title = 'AI తయారీ ఆపు (ఇప్పటిదాకా అయిన ఖర్చు పడుతుంది)';
+      stop.onclick = () => jv.aiStop();
+      row.append(inp, go, stop);
+      const q = document.createElement('div');
+      q.id = 'aiquote'; q.className = 'aiquote';
+      b.append(row, q);
+      LAB.look();
+    },
+    look() {
+      const inp = $('aiin'), has = !!(LAB.board && Array.isArray(LAB.board.parts) && LAB.board.parts.length);
+      if (!inp) return;
+      inp.placeholder = has ? 'మార్పు చెప్పండి: ఉదా: ఇంకో ఫ్యాన్ పెట్టు · బల్బ్ 2 ఆపు · కొత్త సర్క్యూట్ …' : 'ఏ సర్క్యూట్? ఉదా: ఇన్వర్టర్, 4 బల్బులు, 2 ఫ్యాన్లు';
+      inp.disabled = LAB.busy;
+      $('aigo').disabled = LAB.busy;
+      $('aistop').style.display = LAB.busy ? '' : 'none';
+    },
+    async quote() {
+      const q = $('aiquote');
+      if (!q || LAB.busy) return;
+      const w = $('aiin').value.trim();
+      let r;
+      try { r = await jv.labQuote(w, LAB.board); } catch { r = null; }
+      if (!r || LAB.busy) return;
+      q.textContent = '';
+      const has = !!(LAB.board && Array.isArray(LAB.board.parts) && LAB.board.parts.length);
+      const t = document.createElement('span');
+      t.textContent = r.model ? `🤖 AI: ${r.model} · ${w ? (has ? 'ఈ మార్పుకి' : 'ఈ బోర్డ్‌కి') : (has ? 'ఒక మార్పుకి' : 'ఒక బోర్డ్‌కి')} సుమారు ${r.money}` : '🤖 AI ఎంచుకోలేదు';
+      const ch = document.createElement('button');
+      ch.type = 'button'; ch.className = 'linkish'; ch.textContent = '🔁 మార్చు';
+      ch.onclick = () => pickModel('lab', has ? 'edit' : 'new', w, has ? JSON.stringify(LAB.board).length : 0, () => LAB.quote());
+      q.append(t, ch);
+      if (r.month) { const m = document.createElement('span'); m.className = 'mo'; m.textContent = r.month + ' (ఫోన్ + ల్యాప్‌టాప్)'; q.appendChild(m); }
+      if (!r.ok && r.why) { const y = document.createElement('div'); y.className = 'why'; y.textContent = r.why; q.appendChild(y); }
+      q.appendChild(Object.assign(document.createElement('div'), { className: 'small', textContent: 'చిన్న మార్పులు (స్విచ్ ఆన్ / ఆఫ్, బల్బ్ తీసేయి…) AI లేకుండా ₹0. ⚡ నొక్కితేనే AI కి వెళ్తుంది.' }));
+    },
+    go() {
+      const inp = $('aiin'), w = inp.value.trim();
+      if (!w) { inp.focus(); return; }
+      if (LAB.busy) { status('ఒక సర్క్యూట్ ఇంకా తయారవుతోంది. అది అయ్యాక చెప్పండి, లేదా ⏹ ఆపు నొక్కండి.', 'bad'); return; }
+      const id = 'a' + (++LAB.seq);
+      LAB.asked[id] = w;
+      send({ t: 'say', text: w, id });
+    },
+    ai(m) {
+      if (m.t === 'labstart') {
+        LAB.busy = true; LAB.t0 = Date.now(); LAB.money = m.money || ''; LAB.model = m.model || '';
+        LAB.look();
+        status(`🧠 ${LAB.model} ${m.change ? 'మార్పు చేస్తోంది…' : 'సర్క్యూట్ గీస్తోంది…'} · ${LAB.money}`);
+      } else if (m.t === 'labprog') {
+        if (LAB.busy) status(`🧠 ${LAB.model} సర్క్యూట్ గీస్తోంది… ${m.secs | 0} సె · ${LAB.money}`);
+      } else if (m.t === 'labdone') {
+        LAB.busy = false;
+        st.quietUntil = Date.now() + 8000;   // (the AI's result stays on the line a moment, not the save that follows)
+        LAB.look();
+        if (m.ok && m.board) {
+          $('aiin').value = '';
+          if (m.change) send({ t: 'aiedit', board: m.board, said: m.say || '' });
+          else send({ t: 'load', board: m.board, title: m.title || '', note: m.say || '', spread: true, view: 'board' });
+          const said = (m.say || (m.change ? 'మార్పు చేశాను.' : 'బోర్డ్ రెడీ.')) + (m.cut ? ' ⚠️ జవాబు హద్దు దగ్గర మధ్యలో ఆగిపోయింది: వచ్చినంత వరకు చూపిస్తున్నాను, కొన్ని భాగాలు లేకపోవచ్చు.' : '') + ' ఖర్చు ' + m.cost + '.';
+          status('✓ ' + said, 'good');   // (the lab shows the AI's own line on the board too)
+        } else if (m.ok) { $('aiin').value = ''; status('💬 ' + (m.say || '') + ' (' + m.cost + ')', 'good'); toast('💬 ' + (m.say || ''), 9000); }
+        else if (m.refuse) { status('🚫 ' + m.refuse, 'bad'); toast('🚫 ' + m.refuse, 8000); }
+        else { status((m.stopped ? '⏹ ' : '✗ ') + (m.fail || 'రాలేదు.'), 'bad'); toast((m.stopped ? '⏹ ' : '✗ ') + (m.fail || 'రాలేదు.'), 8000); }
+        LAB.quote();
+      }
+    },
     start() {
       const board = Object.assign({}, it.board);
       if (!board.title) board.title = it.title;
+      LAB.board = board;
       send({ t: 'init', store: {}, board });
       setTimeout(() => send({ t: 'fit' }), 400);
       status('⚡ సిమ్యులేషన్ ల్యాప్‌టాప్‌లోనే నడుస్తోంది · ₹0', 'good');
+      LAB.look();
+      LAB.quote();
     },
     from(m) {
-      if (m.t === 'makeboard') toast('🔌 బోర్డ్ తయారీ (AI) ఫోన్‌లోనే. ' + AI_ONLY, 6000);
-      else if (m.t === 'needai') toast(AI_ONLY, 6000);
-      else if (m.t === 'changed' && m.board && typeof m.board === 'object') {
+      if (m.t === 'makeboard') toast('📐 బొమ్మ నుంచి బోర్డ్ (AI) ఫోన్‌లోనే. ' + AI_ONLY, 6000);
+      else if (m.t === 'said') {
+        const w = LAB.asked[m.id];
+        delete LAB.asked[m.id];
+        if (m.ask) { status(String(m.text || ''), 'bad'); return; }
+        if (w != null) { $('aiin').value = ''; status('✏️ ' + String(m.text || '') + ' · ₹0', 'good'); LAB.quote(); }
+      } else if (m.t === 'needai') {
+        const w = LAB.asked[m.id];
+        delete LAB.asked[m.id];
+        if (w == null) return;
+        jv.labAsk(w, m.board && typeof m.board === 'object' ? m.board : LAB.board);
+      } else if (m.t === 'title' && typeof m.title === 'string' && LAB.board) {
+        if (Date.now() - st.startAt > 2500) keep({ board: LAB.board, title: m.title });
+      } else if (m.t === 'changed' && m.board && typeof m.board === 'object') {
+        const had = !!(LAB.board && Array.isArray(LAB.board.parts) && LAB.board.parts.length), has = Array.isArray(m.board.parts) && m.board.parts.length > 0;
         LAB.board = m.board;
+        if (had !== has) { LAB.look(); LAB.quote(); }
         if (Date.now() - st.startAt < 2500) return;   // (the page settling the board it was given: not his change)
         keep({ board: m.board });
         clearTimeout(LAB.picT);   // (its small picture for the shelves, once he stops for a moment)
@@ -232,9 +380,22 @@
           break;
         }
         case 'remove': send({ t: 'say', s: 'ల్యాప్‌టాప్ కాపీ తీసేయాలంటే Jarvis PC లో 🗂️ షెల్ఫ్ → 🗑️. ఫోన్‌లోది అలాగే ఉంటుంది.' }); send({ t: 'designs', list: await jv.pcbList() }); break;
-        case 'aiask': case 'aistop': case 'aicancel': send({ t: 'aicancelled' }); send({ t: 'say', s: AI_ONLY }); break;
-        case 'aiquote': send({ t: 'aiquote', kind: String(m.kind || ''), ok: false, model: '', why: AI_ONLY, month: '' }); break;   // (the page shows why, beside its AI button)
-        case 'pickmodel': send({ t: 'say', s: AI_ONLY }); break;
+        // 🎨 3.3C: the studio's AI through Jarvis PC (his laptop keys, his pick; the cost first, his tap)
+        case 'aiquote': {
+          const k = String(m.kind || 'new');
+          let r;
+          try { r = await jv.aiQuote(k, String(m.words || ''), m.chars | 0); } catch { r = { kind: k, ok: false, model: '', why: 'Jarvis PC జవాబు ఇవ్వలేదు.' }; }
+          send(Object.assign({ t: 'aiquote', kind: k }, r));   // (the page shows it beside its AI button)
+          break;
+        }
+        case 'aiask': jv.aiAsk(String(m.kind || ''), String(m.words || ''), typeof m.design === 'string' ? m.design : null); break;
+        case 'aistop': jv.aiStop(); break;
+        case 'aicancel': send({ t: 'aicancelled' }); break;   // (no ✋ wait on the laptop: every job here starts on his tap)
+        case 'pickmodel': {
+          const k = String(m.kind || 'new'), w = String(m.words || ''), c = m.chars | 0;
+          pickModel('pcb', k, w, c, async () => { let r; try { r = await jv.aiQuote(k, w, c); } catch { r = null; } if (r) send(Object.assign({ t: 'aiquote', kind: k }, r)); });
+          break;
+        }
         case 'mic': send({ t: 'vmic', st: 0 }); send({ t: 'say', s: PHONE_ONLY }); break;
         case 'dictate': send({ t: 'dictst', on: false }); send({ t: 'say', s: PHONE_ONLY }); break;
         case 'xr': send({ t: 'xr', on: false, why: PHONE_ONLY }); break;
@@ -280,6 +441,8 @@
     $('stage').appendChild(frame);
   }
 
+  // 🎨 3.3C: what Jarvis PC says about this window's AI job (PCB: the page's own messages; the lab: our bar)
+  jv.onAi((m) => { if (kind === 'pcb' && /^ai/.test(String(m.t))) { if (m.t === 'aidone') { st.quietUntil = Date.now() + 8000; status((m.ok ? '🤖 ' : '✗ ') + (m.model || 'AI') + ' · ఖర్చు ' + (m.cost || '₹0'), m.ok ? 'good' : 'bad'); } send(m); } else if (kind === 'lab') LAB.ai(m); });
   // keys pressed anywhere in this window (the frame too) come from Jarvis PC itself: arrows tilt a game
   jv.onKey((k) => { if (kind === 'game') GAME.key(k.key, !!k.down); });
   window.addEventListener('keydown', (e) => { if (kind === 'game' && e.key in GAME.keys) e.preventDefault(); });

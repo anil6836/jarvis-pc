@@ -17,6 +17,7 @@ const DEFAULTS = Object.freeze({
   startHidden: true,                      // when started with Windows, stay in the tray
   pc: { allowPhone: true, phonePower: false },   // phase 2: phone / watch may run laptop jobs; shutdown / restart from the phone only if he allows
   quick: { on: true },                    // ⚡ quick words: everyday laptop jobs without any AI
+  studio: { workshop: '', pcb: '', lab: '', game: '' },   // 🎨 3.3C: each studio's AI, his pick ('' = the workshop's; both '' = not picked)
 });
 
 function clone(o) { return JSON.parse(JSON.stringify(o)); }

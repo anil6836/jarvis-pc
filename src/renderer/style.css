@@ -175,3 +175,5 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .spic img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .nmeta.warn { color: var(--warn); }
 .nmeta.okc { color: #6be3a4; }
+/* 🎨 3.3C: the studio AI rows in Settings */
+.keyblock span.note { color: var(--muted); font-size: 12.5px; }

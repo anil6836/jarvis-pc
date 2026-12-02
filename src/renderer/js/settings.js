@@ -150,6 +150,9 @@
       el('label', { class: 'check' }, (() => { const c = el('input', { type: 'checkbox' }); c.checked = pcs.phonePower; c.onchange = () => save({ pc: { ...window.App.settings().pc, phonePower: c.checked } }, pmsg); return c; })(), document.createTextNode('ఫోన్ నుంచి shutdown / restart కూడా (ఫోన్ మిమ్మల్ని అడిగాకే)')),
       pmsg));
 
+    // ---- 🎨 3.3C: the studios' AI on the laptop (his pick; one monthly limit with the phone) ----
+    body.append(await studioSection(s, save));
+
     // ---- wake word + talk ----
     const wmsg = line();
     body.append(sec('🎙️ "Jarvis" పిలుపు', '"Jarvis" అని పిలిస్తే వింటుంది. ఈ పదం గుర్తుపట్టడం ఇంటర్నెట్ లేకుండా ఈ ల్యాప్‌టాప్‌లోనే జరుగుతుంది; మీ మాట ఎక్కడికీ వెళ్లదు. పిలిచిన తర్వాత అడిగే ప్రశ్న మాత్రమే మీరు ఎంచుకున్న "వినడం" కంపెనీకి వెళ్తుంది.',
@@ -188,6 +191,50 @@
         } }),
         el('button', { class: 'btn dim', text: '🗑️ చాట్ తుడిచేయి', onclick: async () => { await window.jarvis.clearChat(); window.App.reloadChat(); umsg.className = 'msgline ok'; umsg.textContent = 'చాట్ తుడిచేశాను'; } })),
       umsg));
+  }
+
+  // ---- 🎨 స్టూడియో మెదడు (3.3C) ----
+  const STUDIO_ROWS = [['workshop', '🛠️ వర్క్‌షాప్', 'మిగతా స్టూడియోల పెట్టె ఖాళీగా ఉంటే ఇదే వాడుతుంది'], ['pcb', '🔌 PCB స్టూడియో', 'ఐడియా నుంచి బోర్డ్, మార్పు, చెక్ సహాయం, రివ్యూ'], ['lab', '⚡ సర్క్యూట్ ల్యాబ్', 'మాటతో కొత్త సర్క్యూట్, మార్పు']];
+  function rs(r) { return r < 10 ? '₹' + Math.max(0, r).toFixed(2) : '₹' + Math.round(r); }
+  async function studioSection(s, save) {
+    const cur = { workshop: '', pcb: '', lab: '', game: '', ...(s.studio || {}) };
+    let mv = { view: { known: false, models: {} }, line: '' };
+    try { mv = await window.jarvis.studio.money(); } catch { /* */ }
+    const v = mv.view || {};
+    const moneyLine = el('div', { class: 'msgline' + (v.known ? ' ok' : ''), text: v.known
+      ? `ఈ నెల (ఫోన్ + ల్యాప్‌టాప్ కలిపి): ${rs(v.total)} / హద్దు ₹${v.limit} · ల్యాప్‌టాప్ స్టూడియోలు ఈ నెల ${rs(v.lapMonth || 0)}`
+      : 'ఫోన్ నుంచి నెల హద్దు ఇంకా రాలేదు — ఫోన్‌లో Jarvis ఒకసారి తెరవండి. వచ్చేదాకా ఇక్కడ AI పనులు మొదలవవు (₹0 పనులు పనిచేస్తాయి).' });
+    const amsg = line();
+    const rows = [];
+    for (const [which, name, what] of STUDIO_ROWS) {
+      const msg = line();
+      const pick = el('div', { class: 'pick' });
+      const input = el('input', { type: 'text', value: cur[which] || '', placeholder: which === 'workshop' ? 'మోడల్ పేరు (📋 నుంచి ఎంచుకోండి)' : 'ఖాళీ = 🛠️ వర్క్‌షాప్ పెట్టెది', spellcheck: 'false' });
+      const keep = async (m) => {
+        m = String(m || '').trim();
+        if (m === (cur[which] || '')) return;
+        cur[which] = m;
+        input.value = m;
+        await save({ studio: { ...cur } }, msg, m ? `✓ ${name} AI: ${m}` : (which === 'workshop' ? 'తీసేశాను' : 'తీసేశాను — ఇక 🛠️ వర్క్‌షాప్ పెట్టెది వాడుతుంది'));
+      };
+      input.addEventListener('change', () => keep(input.value));
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); keep(input.value); } });
+      const listBtn = el('button', { class: 'btn', text: '📋 మోడల్స్ (ఖర్చుతో)', onclick: async () => {
+        pick.textContent = ''; msg.className = 'msgline'; msg.textContent = 'తెస్తున్నాను…';
+        const r = await window.jarvis.studio.models(which);
+        msg.textContent = r.list.length ? `${r.list.length} మోడల్స్ — తక్కువ ఖర్చువి ముందు; ఒకటి నొక్కండి` + (r.notes.length ? ' · ' + r.notes.join(' · ') : '') : 'మోడల్స్ దొరకలేదు' + (r.notes.length ? ': ' + r.notes.join(' · ') : '');
+        for (const m of r.list) pick.append(el('button', { text: `${m.id} · ${m.money}`, onclick: () => { keep(m.id); pick.textContent = ''; } }));
+      } });
+      const phone = (v.models || {})[which];
+      rows.push(el('div', { class: 'keyblock' },
+        el('div', { class: 'row tight' }, el('b', { class: 'kname', text: name }), el('span', { class: 'note', text: what })),
+        el('div', { class: 'row tight' }, input, listBtn, el('button', { class: 'btn dim', text: 'తీసేయి', onclick: () => keep('') })),
+        phone ? el('div', { class: 'row tight' }, el('span', { class: 'note', text: `📱 ఫోన్‌లో ఈ స్టూడియోకి: ${phone}` }), el('button', { class: 'linkish', text: 'ఇదే పెట్టు', onclick: () => keep(phone) })) : null,
+        pick, msg));
+    }
+    return sec('🎨 స్టూడియో మెదడు (ల్యాప్‌టాప్ AI)', '🔌 PCB, ⚡ సర్క్యూట్ విండోల్లో AI తయారీ ఈ ల్యాప్‌టాప్ keys తో. మోడల్ మీరే ఎంచుకోండి — Jarvis ఎప్పుడూ తనంతట ఎంచుకోదు. ప్రతి పనికి ముందు ఖర్చు చూపిస్తుంది, మీరు నొక్కాకే చేస్తుంది. ఖర్చు ఫోన్ నెల హద్దులోనే కలుస్తుంది (హద్దు మార్చాలంటే ఫోన్‌లో ⚙️ → 🛠️ వర్క్‌షాప్). 3D, ఆటల AI తర్వాత.',
+      ...rows, el('div', { class: 'row' }, moneyLine, el('span', { class: 'grow' }),
+        el('button', { class: 'btn dim', text: '🔄 ఫోన్‌ని అడుగు', onclick: async () => { const r = await window.jarvis.studio.askPhone(); amsg.className = 'msgline ' + (r.ok ? 'ok' : 'err'); amsg.textContent = r.te; } })), amsg);
   }
 
   // ---- 🧪 model test (practice only: nothing happens on the laptop, nothing saved in the chat) ----
