@@ -256,7 +256,7 @@
       try { r = await jv.bAsk(w, BUILD.changing() ? BUILD.picked : null, how || (BUILD.forceNew ? 'build' : '')); } catch (e) { r = { fail: 'Jarvis PC జవాబు ఇవ్వలేదు.' }; }
       $('aigo').disabled = BUILD.busy;
       if (r && r.zero === 'paint') {   // (his own colour is ₹0 on the phone; here he may still choose the AI for it)
-        status('🎨 రంగు / మెటీరియల్ మాత్రమే మార్చడం ఫోన్ వర్క్‌షాప్‌లో ₹0 (🎨). ఇక్కడ AI తో మార్చాలంటే “🤖 AI తో మార్చు” నొక్కండి (ఖర్చు కింద లైన్‌లో).', 'bad');
+        status('🎨 రంగు మార్పు: ఫోన్‌లో ₹0 · AI తో కావాలంటే కింద బటన్', 'bad');
         toast('🎨 ఇది రంగు మార్పు — ఫోన్‌లో ₹0. ఇక్కడ AI తో చేయాలా?', 12000, { label: '🤖 AI తో మార్చు', fn: () => { $('toast').classList.remove('on'); BUILD.go('ai'); } });
         return;
       }
