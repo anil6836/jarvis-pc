@@ -297,9 +297,357 @@ function jsonIn(text) {
   return null;
 }
 
-// ------------------------------------------------------------ 🛠️ the 3D workshop (the phone's Workshop.buildRupees: the usual 3D model)
+// ------------------------------------------------------------ the part stream (the phone's Workshop.Parser / GameStudio.Parser)
 
-const WORK = { buildRupees(model) { return [rupees(model, 4000, 0, 15000), rupees(model, 5000, 0, 28000)]; } };
+/** The phone's Workshop.cleanId: a part id the stage and the saved file both take. */
+function cleanId(s) {
+  let x = String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
+  if (x.length > 40) x = x.slice(0, 40);
+  return x || 'part';
+}
+
+/**
+ * Reads the AI's answer as it arrives: //@title, //@part id | status … //@end, //@say, //@refuse; the workshop's //@remove,
+ * //@answer (several lines), //@about, //@new; the game studio's //@screen, //@how. out: {title, partStart, part(id, status,
+ * code, cut), say, refuse, remove, answer, about, newBuild, screen, how} (any may be left out). game = the game studio's rules.
+ */
+class Parser {
+  constructor(out, game) { this.out = out || {}; this.game = !!game; this.buf = ''; this.id = null; this.status = null; this.code = null; this.count = 0; this.ans = null; }
+  call(name, ...a) { if (typeof this.out[name] === 'function') this.out[name](...a); }
+  feed(text) {
+    if (!text) return;
+    this.buf += text;
+    let nl;
+    while ((nl = this.buf.indexOf('\n')) >= 0) { const l = this.buf.slice(0, nl); this.buf = this.buf.slice(nl + 1); this.line(l); }
+  }
+  finish() {
+    if (this.buf.length) { const l = this.buf; this.buf = ''; this.line(l); }
+    if (this.id != null) this.close(true);
+    this.flushAnswer();
+  }
+  flushAnswer() {
+    if (this.ans == null) return;
+    const a = this.ans.replace(/\s+/g, ' ').trim();
+    this.ans = null;
+    if (a) this.call('answer', cap(a, WORK.ANSWER_MAX));
+  }
+  line(raw) {
+    const l = raw.replace(/\r/g, ''), t = l.trim();
+    if (!this.game && this.ans != null && this.id == null) {   // (an answer written over several lines)
+      if (!t.startsWith('//@')) { if (t && !t.startsWith('```')) this.ans += ' ' + t; return; }
+      this.flushAnswer();
+    }
+    if (t.startsWith('//@part')) {
+      if (this.id != null) this.close(false);
+      const rest = t.slice(7).trim(), bar = rest.indexOf('|');
+      const pid = bar >= 0 ? rest.slice(0, bar).trim() : rest, st = bar >= 0 ? rest.slice(bar + 1).trim() : '';
+      this.id = cleanId(pid);
+      this.status = st ? cap(st, 60) : this.id;
+      this.code = '';
+      this.call('partStart', this.id, this.status);
+      return;
+    }
+    if (t.startsWith('//@end')) { if (this.id != null) this.close(false); return; }
+    if (this.id != null) {
+      if (t.startsWith('```')) return;   // (a fence the AI added anyway)
+      this.code += l + '\n';
+      return;
+    }
+    if (t.startsWith('//@title')) this.call('title', cap(t.slice(8).trim(), this.game ? 40 : 60));
+    else if (this.game && t.startsWith('//@screen')) this.call('screen', t.slice(9).trim().toLowerCase().startsWith('land'));
+    else if (this.game && t.startsWith('//@how')) this.call('how', cap(t.slice(6).trim(), 160));
+    else if (t.startsWith('//@say')) this.call('say', cap(t.slice(6).trim(), 240));
+    else if (t.startsWith('//@refuse')) this.call('refuse', cap(t.slice(9).trim(), 240));
+    else if (this.game) return;
+    else if (t.startsWith('//@remove')) { const id = t.slice(9).trim(); if (id) this.call('remove', cleanId(id)); }
+    else if (t.startsWith('//@answer')) this.ans = t.slice(9).trim();
+    else if (t.startsWith('//@about')) { const a = t.slice(8).trim(); if (a) this.call('about', cleanId(a)); }
+    else if (t.startsWith('//@new')) this.call('newBuild', cap(t.slice(6).trim(), 300));
+  }
+  close(cut) {
+    const i = this.id, s = this.status, c = this.code;
+    this.id = null; this.status = null; this.code = null;
+    this.count++;
+    this.call('part', i, s, c, cut);
+  }
+}
+
+// ------------------------------------------------------------ what the AI's code may not use (the phone's Workshop.unsafe / GameStudio.unsafe)
+
+const BANNED = /\b(fetch|XMLHttpRequest|WebSocket|EventSource|RTCPeerConnection|webkitRTCPeerConnection|RTCDataChannel|importScripts|sendBeacon|SharedWorker|Worker|ServiceWorker|WebTransport|BroadcastChannel|eval|Function|constructor|__proto__|document|globalThis|postMessage|localStorage|sessionStorage|indexedDB|opener|cookie)\b|\bimport\s*\(/;
+const COMMENTS = /\/\*[\s\S]*?\*\/|(^|[\s;{}()])\/\/[^\n]*/g;
+const TIMERS = /\b(setTimeout|setInterval|requestAnimationFrame|window|alert)\b/;
+
+/** The first thing in this code that could reach outside the stage (network, the page, other code), or null. */
+function unsafeWord(code) {
+  if (code == null) return null;
+  const m = BANNED.exec(String(code).replace(COMMENTS, '$1'));
+  return m ? m[0].replace(/\s/g, '') : null;
+}
+
+// ------------------------------------------------------------ 🛠️ the 3D workshop (the phone's Workshop.java)
+
+// Colour and material words (the phone's Workshop.PAINT_COLOURS / PAINT_MATERIALS, the words only): a change that names one
+// is about the look, so his own 🎨 colour on those parts gives way to the AI's.
+const LOOK_WORDS = ['ముదురు నీలం', 'ముదురు నీలి', 'navy', 'dark blue', 'లేత నీలం', 'ఆకాశ నీలం', 'sky blue', 'light blue', 'నీలం', 'నీలి', 'నీలిరంగు', 'blue',
+  'ఎరుపు', 'ఎర్ర', 'ఎర్రని', 'red', 'ఆకుపచ్చ', 'పచ్చ', 'పచ్చని', 'green', 'పసుపు', 'yellow', 'నారింజ', 'ఆరెంజ్', 'orange', 'ఊదా', 'వంకాయ రంగు', 'purple', 'violet',
+  'గులాబీ', 'పింక్', 'pink', 'నలుపు', 'నల్ల', 'నల్లని', 'నల్లగా', 'black', 'తెలుపు', 'తెల్ల', 'తెల్లని', 'తెల్లగా', 'white', 'బూడిద', 'గ్రే', 'grey', 'gray',
+  'గోధుమ', 'బ్రౌన్', 'brown', 'క్రీమ్', 'cream', 'నెమలి రంగు', 'teal',
+  'స్టీల్', 'ఉక్కు', 'steel', 'క్రోమ్', 'chrome', 'ఇత్తడి', 'brass', 'రాగి', 'copper', 'బంగారం', 'బంగారు', 'gold', 'golden', 'అల్యూమినియం', 'aluminium', 'aluminum',
+  'నల్ల లోహం', 'black metal', 'ప్లాస్టిక్', 'plastic', 'రబ్బర్', 'రబ్బరు', 'rubber', 'గాజు', 'అద్దం', 'glass', 'చెక్క', 'కర్ర', 'wood', 'wooden', 'పింగాణీ', 'ceramic',
+  'గుడ్డ', 'బట్ట', 'fabric', 'cloth', 'పెయింట్ ఫినిష్', 'glossy paint'];
+const VERB_WORDS = new Set(['తయారు', 'చేస్తున్నాను', 'పెడుతున్నాను', 'ఇప్పుడు', 'వేస్తున్నాను', 'కలుపుతున్నాను', 'అమరుస్తున్నాను', 'బిగిస్తున్నాను', 'జోడిస్తున్నాను', 'చెక్కుతున్నాను']);
+const DETAIL = ['వివరంగా', 'వివరం', 'విపులంగా', 'పూర్తిగా చెప్పు', 'పూర్తి వివరాలు', 'డీటెయిల్', 'డిటైల్', 'detail', 'explain fully'];
+
+const WORK = {
+  MAX_OUT: 48000, REPAIR_OUT: 3000, MAX_REPAIRS: 3, MAX_REPAIRS_PART: 2, CHANGE_OUT: 5500, MAX_REPAIRS_CHANGE: 1, ANSWER_MAX: 1600,
+  // (on the laptop Jarvis calls him Anil — the brief stays the phone's, word for word; this one line goes with his words)
+  LAPTOP: '\n(Anil is at his laptop now: in //@say, //@answer and //@refuse lines call him Anil, not Sir.)',
+  /** About what one usual 3D model costs (the phone's buildRupees). */
+  buildRupees(model) { return [rupees(model, 4000, 0, 15000), rupees(model, 5000, 0, 28000)]; },
+  /** {least, most} rupees of a 3D model of THESE words (the phone's buildRupeesFor). */
+  buildRupeesFor(model, words) {
+    const a = Math.max(1, asks(words)), len = words == null ? 0 : String(words).trim().length;
+    const inp = 4000 + Math.round(len / 1.5);
+    return [rupees(model, inp, 0, Math.min(WORK.MAX_OUT, 15000 + 700 * (a - 1))), rupees(model, inp + 1000, 0, Math.min(WORK.MAX_OUT, 28000 + 1400 * (a - 1)))];
+  },
+  /** {least, most} rupees of one change / question about a model of codeChars (the answer, and its one repair at most). */
+  changeRupees(model, codeChars, words) {
+    const len = words == null ? 0 : String(words).trim().length;
+    const inp = Math.round(P.workshop.SYSTEM.length / 3.2) + 400 + Math.round(Math.max(0, codeChars) / 3.0) + Math.round(len / 1.5);
+    return [rupees(model, inp, 0, 300), rupees(model, inp, 0, WORK.CHANGE_OUT) + rupees(model, 1500, 0, WORK.REPAIR_OUT)];
+  },
+  buildMessage(what, heard) {
+    const w = String(what == null ? '' : what).trim(), h = String(heard == null ? '' : heard).trim();
+    return 'Build this: ' + w + (h && h !== w ? '\n(Anil\'s own words: ' + h + ')' : '') + WORK.LAPTOP;
+  },
+  /** (the phone's changeMessage) parts: [[id, status, code]]; picked: {id, name} he clicked, or null; detail: "వివరంగా". */
+  changeMessage(title, parts, words, picked, detail) {
+    let b = 'The build on the stage now: "' + (title || '') + '". Its parts, in order:\n';
+    for (const pt of parts) b += '//@part ' + pt[0] + ' | ' + pt[1] + '\n' + pt[2] + (pt[2].endsWith('\n') ? '' : '\n') + '//@end\n';
+    if (picked && picked.id) b += '\nHe has tapped (is pointing at) part "' + picked.id + '"' + (picked.name ? ', the piece named "' + picked.name + '"' : '')
+      + '. When he says ఇది / ఈ భాగం / దీని / దీన్ని / this / it, he means exactly that piece.\n';
+    b += '\nAnil just said: "' + String(words == null ? '' : words).trim() + '"\n\n'
+      + 'Answer in exactly ONE of these ways, and nothing else:\n'
+      + '1) A change to this build: write ONLY the parts that change or are new, each part complete (//@part <id> | <short Telugu status> '
+      + 'then its code then //@end). The same id replaces that part; a new id adds a part. //@remove <id> takes a part off. '
+      + 'Everything you do not write stays exactly as it is. Then //@say <one short Telugu line saying what you changed, calling him Sir>.\n'
+      + (detail
+        ? '2) A question about this model: //@about <the id of the part it is about> on one line, then //@answer <a DETAILED plain Telugu answer, '
+          + '6 to 8 sentences, calling him Sir: what it is, what it does, how it works, what such parts are usually made of, and what commonly '
+          + 'goes wrong with them; general knowledge only, no exact factory measurements>.\n'
+        : '2) A question about this model (what a part is or does, how it works): //@about <the id of the part it is about> on one line, '
+          + 'then //@answer <a short, plain Telugu answer, 1 to 3 sentences, calling him Sir>.\n')
+      + '3) He wants a different object altogether: //@new <what to build, in English, with every detail he gave>.\n'
+      + 'The same rules as always: only THREE and W, original designs, no weapons (//@refuse <one polite Telugu line> if so).';
+    return b;
+  },
+  /** (the phone's goneNote) gone: [{id, label}]. */
+  goneNote(gone) {
+    if (!gone || !gone.length) return '';
+    let b = '\n\nAnil took these pieces off the model himself (they stay hidden; do not add them back unless he asks):';
+    for (const g of gone) b += '\n- part "' + g.id + '", the piece named "' + g.label + '"';
+    return b;
+  },
+  repairMessage(title, id, status, code, error) {
+    return 'In the build "' + (title || '') + '" you wrote this part:\n//@part ' + id + ' | ' + status + '\n' + code
+      + '//@end\nThe stage reported this error: ' + error + '\n'
+      + 'Write this ONE part again, fixed, in the same format (//@part ' + id + ' | ... then the code then //@end) and nothing else.';
+  },
+  /** (the phone's partLabel) "మోటార్ హౌసింగ్ తయారు చేస్తున్నాను…" → "మోటార్ హౌసింగ్"; nothing left → the id. */
+  partLabel(status, id) {
+    const t = String(status == null ? '' : status).replace(/[.…!।]+\s*$/, '').replace(/\s+/g, ' ').trim();
+    const w = t ? t.split(' ') : [];
+    const verb = (x) => x.endsWith('ున్నాను') || x.endsWith('ున్నా') || x.endsWith('స్తాను') || x.endsWith('తాను') || VERB_WORDS.has(x);
+    let n = w.length;
+    while (n > 1 && verb(w[n - 1])) n--;
+    let out = w.slice(0, n).join(' ').replace(/[,:;\-–]+$/, '').trim();
+    if (!out || (n === w.length && w.length > 0 && (w[n - 1].endsWith('ున్నాను') || w[n - 1].endsWith('ున్నా')))) out = '';
+    if (!out) out = id == null ? '' : String(id).replace(/-/g, ' ');
+    return out.length > 40 ? out.slice(0, 40) : out;
+  },
+  wantsDetail(text) { const t = String(text || '').toLowerCase(); return DETAIL.some((w) => t.includes(w)); },
+  /** (the phone's mentionsLook) a colour or a material in his words. */
+  mentionsLook(text) {
+    const t = ' ' + String(text || '').toLowerCase().replace(/[!-/:-@[-`{-~।॥“”‘’]+/g, ' ') + ' ';
+    return LOOK_WORDS.some((w) => t.includes(w)) || t.includes('రంగు') || t.includes('colour') || t.includes('color');
+  },
+  unsafe(code) { const bad = unsafeWord(code); return bad ? 'it uses ' + bad + ', which the workshop does not allow (only THREE and W)' : null; },
+  /** (the phone's Workshop.command) a ₹0 word: the whole sentence is just it — never sent to the AI. null = the AI decides. */
+  command(text) {
+    const t = WORK.norm(text);
+    if (!t) return null;
+    for (const c of COMMANDS) for (let i = 1; i < c.length; i++) if (t === c[i]) return c[0];
+    return null;
+  },
+  norm(text) {
+    let t = ' ' + String(text == null ? '' : text).toLowerCase().replace(/[!-$&-\-/:-@[-`{-~।॥“”‘’]+/g, ' ').replace(/(?<!\d)\.|\.(?!\d)/g, ' ')
+      .replace(/\s+/g, ' ').trim() + ' ';
+    for (let round = 0; round < 2; round++) for (const f of FILLERS) t = t.split(' ' + f + ' ').join(' ');   // (twice: fillers side by side)
+    return t.replace(/\s+/g, ' ').trim();
+  },
+  /** (the phone's Workshop.paintWords, the test only) "నీలం చెయ్", "బేస్ చెక్కతో చెయ్": a ₹0 colour / material on the phone. */
+  paintWords(text) {
+    const raw = String(text == null ? '' : text).toLowerCase();
+    if (PAINT_QUESTION.test(raw + ' ')) return false;
+    let t = ' ' + raw.replace(/[!-/:-@[-`{-~।॥“”‘’]+/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
+    let look = false, verb = false, words = 0, rest = 0;
+    for (const w of LOOK_WORDS) if (w.includes(' ') && t.includes(' ' + w + ' ')) { look = true; t = t.split(' ' + w + ' ').join(' '); }
+    const one = (w) => LOOK_WORDS.includes(w) && !w.includes(' ');
+    for (const w of t.trim().split(' ')) {
+      if (!w) continue;
+      words++;
+      if (PAINT_VERBS.has(w)) { verb = true; continue; }
+      if (PAINT_FILLERS.has(w) || PAINT_ALL.has(w)) continue;
+      let hit = one(w);
+      if (!hit) for (const end of ['రంగులో', 'రంగుతో', 'గా', 'తో', 'లో', 'కి', 'ది', 'ని']) {
+        if (w.length > end.length + 1 && w.endsWith(end)) {
+          const b = w.slice(0, w.length - end.length);
+          hit = one(b) || (b.endsWith('ు') && one(b.slice(0, -1)));
+          if (hit) break;
+        }
+      }
+      if (hit) { look = true; continue; }
+      rest++;
+    }
+    if (!look || rest > 3) return false;
+    return verb || (rest === 0 && words <= 2);
+  },
+};
+
+// (the phone's Workshop.COMMANDS: {command, the words after the fillers are taken out…}; FILLERS, the paint words' helpers)
+const COMMANDS = [
+  ['explode', 'విడదీయి', 'విడదీ', 'విడదీసి', 'విడగొట్టు', 'విప్పు', 'విప్పి', 'భాగాలు', 'భాగాలు విడదీయి', 'భాగాలుగా', 'pull apart', 'pull apart parts', 'explode', 'exploded', 'take apart', 'విడిగా'],
+  ['assemble', 'కలుపు', 'కలిపి', 'జోడించు', 'అమర్చు', 'assemble', 'put back', 'put together', 'join', 'together', 'ఒకటిగా'],
+  ['top', 'పై నుంచి', 'పైనుంచి', 'పై వైపు', 'పైన నుంచి', 'top', 'from top', 'top view', 'from above'],
+  ['front', 'ముందు నుంచి', 'ముందునుంచి', 'ముందు వైపు', 'front', 'from front', 'front view'],
+  ['back', 'వెనుక నుంచి', 'వెనక నుంచి', 'వెనుక వైపు', 'వెనక వైపు', 'back', 'from back', 'from behind', 'back view'],
+  ['side', 'పక్క నుంచి', 'పక్కనుంచి', 'పక్క వైపు', 'side', 'from side', 'side view'],
+  ['zoom_in', 'జూమ్', 'జూమ్ ఇన్', 'దగ్గరగా', 'zoom', 'zoom in', 'closer'],
+  ['zoom_out', 'జూమ్ అవుట్', 'దూరంగా', 'zoom out', 'farther', 'further'],
+  ['spin_off', 'తిప్పడం ఆపు', 'ఆపు తిప్పడం', 'తిరగడం ఆపు', 'stop spinning', 'stop rotating', 'stop rotation'],
+  ['spin_on', 'తిప్పు', 'తిరగనివ్వు', 'తిప్పుతూ ఉండు', 'spin', 'rotate', 'start spinning'],
+  ['night', 'రాత్రి లైట్', 'రాత్రి', 'చీకటి', 'night', 'night light', 'dark'],
+  ['day', 'మామూలు లైట్', 'పగలు', 'పగలు లైట్', 'day', 'day light', 'normal light', 'light'],
+  ['center', 'మధ్యలో', 'మధ్యకి', 'center', 'centre', 'reset view'],
+  ['undo', 'వెనక్కి', 'వెనక్కు', 'undo', 'ముందులా', 'ముందు లాగే', 'పాతది', 'మార్పు వద్దు', 'మార్పు తీసేయి'],
+  ['cost', 'ఎంత ఖర్చైంది', 'ఖర్చు ఎంత', 'ఎంత అయింది', 'ఖర్చు', 'cost', 'how much'],
+  ['saved', 'దాచినవి', 'చివరి', 'చివరి బిల్డ్', 'saved', 'last build', 'last one'],
+  ['close', 'మూసేయి', 'మూసెయ్', 'close', 'exit'],
+  ['new', 'కొత్తది', 'కొత్త', 'new', 'new build', 'start over'],
+  ['alone', 'ఇది ఒక్కటే', 'ఒక్కటే', 'ఇదొక్కటే', 'ఇది మాత్రమే', 'isolate', 'only this', 'this only', 'alone'],
+  ['alone_hide', 'మిగతావి దాచు', 'మిగతావి తీసేయి', 'మిగతావి వద్దు', 'hide others', 'hide the rest'],
+  ['showall', 'అన్నీ', 'అన్ని', 'మొత్తం', 'అన్నీ కనిపించేలా', 'show all', 'all', 'everything', 'show everything'],
+  ['xray', 'ఎక్స్ రే', 'ఎక్స్‌రే', 'ఎక్స్రే', 'x ray', 'xray', 'ఎక్స్ రే లాగా'],
+  ['cut', 'లోపల', 'లోపల ఏముంది', 'సగం కోసి', 'కోసి', 'సగానికి కోసి', 'cut', 'inside', 'cut away', 'cutaway', 'section'],
+  ['cut_off', 'కోత తీసేయి', 'కోత ఆపు', 'కోత వద్దు', 'cut off', 'close cut'],
+  ['hide', 'ఇది దాచు', 'దాచు', 'ఇది దాచేయి', 'hide', 'hide this'],
+  ['roof_off', 'పైకప్పు తీసేయి', 'పైకప్పు దాచు', 'పైకప్పు తీయి', 'రూఫ్ తీసేయి', 'roof off', 'remove roof', 'hide roof', 'remove the roof'],
+  ['roof_on', 'పైకప్పు పెట్టు', 'పైకప్పు', 'రూఫ్ పెట్టు', 'roof on', 'roof', 'put roof'],
+  ['measure', 'కొలతలు', 'సైజు', 'సైజు ఎంత', 'ఎంత పెద్దది', 'కొలత', 'ఇది ఎంత పెద్దది', 'size', 'measure', 'dimensions'],
+  ['replay', 'తయారీ', 'ఎలా తయారైందో', 'తయారీ వీడియో', 'replay', 'replay build', 'how it was built'],
+  ['tilt_on', 'ఫోన్ వంచి', 'వంచి', 'వంచి చూడు', 'tilt', 'tilt on'],
+  ['tilt_off', 'వంచడం ఆపు', 'వంచడం వద్దు', 'tilt off', 'stop tilt'],
+  ['photo', 'ఫోటో తీయి', 'ఫోటో', 'ఫోటో దాచు', 'స్క్రీన్‌షాట్', 'స్క్రీన్ షాట్', 'photo', 'take photo', 'save photo', 'screenshot'],
+  ['stl', 'ప్రింట్ ఫైల్', '3d ప్రింట్', 'stl', 'stl ఫైల్', 'print file', '3d print'],
+  ['studio', 'స్టూడియో ఫోటో', 'స్టూడియో', 'studio photo', 'studio'],
+  ['mini', 'మినియేచర్', 'మినియేచర్ ఫోటో', 'miniature', 'miniature photo'],
+  ['fromphoto', 'ఫోటో నుంచి 3d', 'ఫోటో నుంచి', 'ఫోటో నుండి 3d', 'photo to 3d', 'from photo'],
+  ['plan', 'ఇంటి ప్లాన్', 'ఇంటి ప్లాన్ నుంచి', 'ప్లాన్ నుంచి ఇల్లు', 'floor plan', 'house plan'],
+  ['landscape', 'అడ్డంగా', 'ల్యాండ్‌స్కేప్', 'ల్యాండ్ స్కేప్', 'landscape', 'rotate'],
+  ['portrait', 'నిలువుగా', 'పోర్ట్రెయిట్', 'portrait'],
+  ['full_on', 'ఫుల్ స్క్రీన్', 'ఫుల్‌స్క్రీన్', 'పూర్తి స్క్రీన్', 'పెద్ద స్క్రీన్', 'స్క్రీన్ మొత్తం', 'full screen', 'fullscreen', 'full screen on'],
+  ['full_off', 'ఫుల్ స్క్రీన్ ఆపు', 'ఫుల్ స్క్రీన్ వద్దు', 'చిన్న స్క్రీన్', 'మామూలు స్క్రీన్', 'ఫుల్ స్క్రీన్ నుంచి బయటికి', 'exit full screen', 'full screen off', 'normal screen'],
+  ['bin', 'ఇది బిన్‌లో వేయి', 'బిన్‌లో వేయి', 'ఇది పారేయి', 'పారేయి', 'ఇది డస్ట్‌బిన్‌లో వేయి', 'డస్ట్‌బిన్‌లో వేయి', 'bin it', 'throw it', 'to the bin'],
+  ['bin_others', 'మిగతావి బిన్‌లో వేయి', 'మిగతావి బిన్‌లో', 'మిగతావి పారేయి', 'మిగతావి డస్ట్‌బిన్‌లో వేయి', 'మిగతావన్నీ బిన్‌లో వేయి', 'bin the rest', 'bin others'],
+  ['bin_open', 'బిన్', 'డస్ట్‌బిన్', 'బిన్‌లో ఏముంది', 'బిన్ తెరువు', 'open bin', 'bin'],
+  ['unbin_all', 'అన్నీ వెనక్కి', 'బిన్ నుంచి అన్నీ', 'బిన్ నుంచి అన్నీ వెనక్కి', 'అన్నీ తిరిగి', 'all back', 'restore all'],
+  ['bin_empty', 'బిన్ ఖాళీ చేయి', 'బిన్ ఖాళీ', 'డస్ట్‌బిన్ ఖాళీ చేయి', 'empty bin', 'empty the bin'],
+  ['labels_off', 'పేర్లు దాచు', 'పేర్లు వద్దు', 'పేర్లు ఆపు', 'పేర్లు తీసేయి', 'hide names', 'names off', 'labels off'],
+  ['labels_on', 'పేర్లు', 'పేర్లు పెట్టు', 'names', 'names on', 'labels on', 'show names'],
+  ['show_how', 'ఎలా పనిచేస్తుందో', 'ఎలా పనిచేస్తుంది', 'ఎలా పని చేస్తుంది', 'ఎలా పని చేస్తుందో', 'ఎలా పనిచేస్తుందో షో', 'పనిచేసే విధానం', 'ఎలా వర్క్ అవుతుంది', 'how works', 'how does work', 'how work'],
+  ['show_stop', 'షో ఆపు', 'షో ఆపేయి', 'షో వద్దు', 'షో ఆపండి', 'stop show', 'stop the show'],
+  ['show_next', 'తర్వాత', 'తరువాత', 'తర్వాతది', 'ముందుకు', 'next', 'next step'],
+  ['guide', 'ఎలా తయారు చేయాలి', 'నిజంగా ఎలా తయారు చేయాలి', 'ఇది ఎలా తయారు చేయాలి', 'ఇది నిజంగా ఎలా తయారు చేయాలి', 'ఎలా తయారుచేయాలి', 'తయారీ విధానం', 'తయారు చేసే విధానం', 'నిజంగా తయారు చేయాలంటే', 'build guide', 'how to make', 'how to build', 'how do i make'],
+  ['ar_on', 'గదిలో', 'నా గదిలో', 'గదిలో పెట్టు', 'రూమ్‌లో', 'రూమ్ లో', 'కెమెరాలో', 'room view', 'in my room', 'in room', 'ar', 'ar view'],
+  ['ar_off', 'గది ఆపు', 'గది వద్దు', 'కెమెరా ఆపు', 'కెమెరా వద్దు', 'గది మూసేయి', 'room off', 'stop camera', 'close room'],
+  ['tape_on', 'టేప్', 'కొలత టేప్', 'టేప్ పెట్టు', 'టేప్‌తో కొలువు', 'రెండు చోట్ల కొలువు', 'tape', 'measure tape', 'tape measure'],
+  ['tape_off', 'టేప్ ఆపు', 'టేప్ వద్దు', 'టేప్ తీసేయి', 'tape off', 'stop tape'],
+  ['weight', 'బరువు', 'బరువు ఎంత', 'ఎంత బరువు', 'ఎంత బరువు ఉంటుంది', 'బరువు చెప్పు', 'ప్రింట్ ఖర్చు', '3d ప్రింట్ ఖర్చు', 'ప్రింట్‌కి ఎంత', 'weight', 'how heavy', 'print cost', '3d print cost'],
+  ['drawing', 'డ్రాయింగ్', 'డ్రాయింగ్ షీట్', '2d డ్రాయింగ్', 'ప్లాన్ కాగితం', 'బ్లూప్రింట్', 'drawing', 'drawing sheet', 'blueprint', '2d drawing'],
+  ['game_hero', 'ఈ బొమ్మతో ఆట', 'ఈ బొమ్మతో గేమ్', 'బొమ్మతో ఆట', 'దీనితో ఆట', 'దీనితో గేమ్', 'దీంతో ఆట', 'దీంతో గేమ్', 'దీనితో ఒక ఆట', 'game with this', 'make a game with this', 'game with this model'],
+  ['cardboard', 'కార్డ్‌బోర్డ్', 'కార్డ్ బోర్డ్', 'కార్డ్‌బోర్డ్ షీట్', 'కార్డ్‌బోర్డ్ తో చేయాలి', 'అట్టతో చేయాలి', 'అట్ట మీద', 'కటింగ్ షీట్', 'కత్తిరించే షీట్', 'పేపర్ మోడల్', 'cardboard', 'cardboard sheet', 'cutting sheet', 'paper model', 'net'],
+  ['show_video', 'షో వీడియో', 'వీడియో తీయి', 'వీడియో తీ', 'షో వీడియో తీయి', 'వీడియో', 'show video', 'record show', 'record the show', 'video'],
+  ['guest_add', 'రెండో', 'రెండో పెట్టు', 'ఇంకో', 'ఇంకో పెట్టు', 'ఇంకోటి పక్కన పెట్టు', 'రెండు బొమ్మలు', 'two models', 'add another model'],
+  ['guest_top', 'పైన పెట్టు', 'దాని మీద పెట్టు', 'మీద పెట్టు', 'put on top', 'on top'],
+  ['guest_side', 'పక్కన పెట్టు', 'కింద పెట్టు', 'put beside', 'beside'],
+  ['guest_off', 'రెండో తీసేయి', 'రెండో వద్దు', 'రెండోది తీసేయి', 'remove second model'],
+  ['hands_on', 'చేతి సైగలు', 'సైగలు', 'చేతితో తిప్పు', 'హ్యాండ్ మోడ్', 'hand signs', 'hand gestures', 'gestures', 'hands'],
+  ['hands_off', 'సైగలు ఆపు', 'చేతి సైగలు ఆపు', 'సైగలు వద్దు', 'hands off', 'stop gestures'],
+  ['real_on', 'నిజమైన సైజులో', 'నిజమైన సైజు', 'నేల మీద పెట్టు', 'నేల మీద', 'నిజ సైజులో', 'real size', 'on the floor', 'real size view'],
+  ['real_off', 'నిజమైన సైజు ఆపు', 'నేల ఆపు', 'real size off'],
+];
+const FILLERS = ['jarvis', 'జార్విస్', 'జార్వీస్', 'sir', 'సార్', 'please', 'ప్లీజ్', 'ఒకసారి', 'కొంచెం', 'ఇంకా', 'మళ్ళీ', 'మళ్లీ',
+  'చూపించు', 'చూపెట్టు', 'చూపు', 'చేయి', 'చెయ్', 'చేయ్', 'చెయ్యి', 'దీన్ని', 'దాన్ని', 'బొమ్మని', 'బొమ్మను', 'బొమ్మ', 'it', 'the', 'now', 'ఇప్పుడు', 'show', 'me', 'view',
+  'వర్క్‌షాప్', 'వర్క్‌షాప్‌లో', 'వర్క్ షాప్', 'workshop', 'బొమ్మలో', 'చూడు', 'చూడండి', 'చూపించండి'];
+const PAINT_VERBS = new Set(['చెయ్', 'చేయి', 'చెయ్యి', 'చేయండి', 'చెయ్యండి', 'మార్చు', 'మార్చండి', 'మార్చేయి', 'వేయి', 'వెయ్యి', 'వేయండి', 'వెయ్', 'పెయింట్', 'make', 'paint', 'change', 'turn', 'colour', 'color']);
+const PAINT_FILLERS = new Set(['రంగు', 'రంగులో', 'రంగుతో', 'రంగుకి', 'రంగులోకి', 'కలర్', 'లోకి', 'తో', 'లో', 'గా', 'కి', 'కు', 'ని', 'ను', 'ఇది', 'ఇదే', 'దీన్ని', 'దీనికి', 'దీని', 'ఈ', 'ఆ', 'భాగం', 'భాగాన్ని',
+  'భాగానికి', 'పార్ట్', 'పార్టు', 'పార్ట్‌ని', 'jarvis', 'జార్విస్', 'sir', 'సార్', 'please', 'ప్లీజ్', 'to', 'it', 'this', 'the', 'in',
+  'with', 'of', 'బొమ్మ', 'బొమ్మని', 'బొమ్మకి', 'బొమ్మలో', 'ఒకసారి', 'కొంచెం', 'వర్క్‌షాప్', 'వర్క్‌షాప్‌లో', 'workshop']);
+const PAINT_ALL = new Set(['మొత్తం', 'అన్నీ', 'అంతా', 'అన్ని', 'all', 'whole', 'everything']);
+const PAINT_QUESTION = /[?]|\b(why|what|how|which|when)\b|ఎందుకు|ఏంటి|ఏమిటి|ఎలా|ఏది|ఏ |ఉందా|ఉన్నాయా|ఉంది|ఉన్నాయి|బాగుంటుందా/;
+
+// ------------------------------------------------------------ 🎮 the game studio (the phone's GameStudio.java)
+
+const GAME = {
+  GAME_OUT: 14000, REPAIR_OUT: 5000, MAX_REPAIRS: 3, MAX_REPAIRS_PART: 2,
+  LAPTOP: '\n(Anil is at his laptop now: in //@say and //@refuse lines call him Anil, not Sir.)',
+  aboutRupees(model) {
+    const inp = Math.round(P.game.SYSTEM.length / 3.2) + 300;
+    return [rupees(model, inp, 0, 3500), rupees(model, inp, 0, 9500) + rupees(model, 9000, 0, 2500)];
+  },
+  aboutRupeesFor(model, words) {
+    const a = Math.max(1, asks(words)), len = words == null ? 0 : String(words).trim().length;
+    const inp = Math.round(P.game.SYSTEM.length / 3.2) + 300 + Math.round(len / 1.5);
+    return [rupees(model, inp, 0, Math.min(GAME.GAME_OUT, 3000 + 200 * a)), rupees(model, inp, 0, Math.min(GAME.GAME_OUT, 8000 + 500 * a)) + rupees(model, 9000, 0, 2500)];
+  },
+  /** "₹9–35" (the phone's aboutMoney: whole rupees, at least ₹1–2). */
+  aboutMoney(model, words) {
+    const r = String(words || '').trim() ? GAME.aboutRupeesFor(model, words) : GAME.aboutRupees(model);
+    return '₹' + Math.max(1, Math.floor(r[0])) + '–' + Math.max(2, Math.ceil(r[1]));
+  },
+  fixRupees(model) { return [rupees(model, 7000, 0, 1500), rupees(model, 12000, 0, GAME.REPAIR_OUT)]; },
+  fixMoney(model) { const r = GAME.fixRupees(model); return '₹' + Math.max(1, Math.floor(r[0])) + '–' + Math.max(2, Math.ceil(r[1])); },
+  buildMessage(what, heard) {
+    const w = String(what == null ? '' : what).trim(), h = String(heard == null ? '' : heard).trim();
+    return 'Make this game: ' + w + (h && h !== w ? '\n(Anil\'s own words: ' + h + ')' : '') + GAME.LAPTOP;
+  },
+  /** (the phone's repairMessage) parts: [[id, status, code]] — the others for reference, at most ~24,000 characters of them. */
+  repairMessage(title, parts, id, status, code, error) {
+    let b = 'In the game "' + (title || '') + '" you wrote these other parts (for reference only, do not write them again):\n';
+    let room = 24000;
+    for (const pt of parts) {
+      if (pt[0] === id) continue;
+      const c = pt[2] == null ? '' : pt[2];
+      if (c.length > room) { b += '//@part ' + pt[0] + ' | ' + pt[1] + '\n(… left out for length)\n//@end\n'; continue; }
+      room -= c.length;
+      b += '//@part ' + pt[0] + ' | ' + pt[1] + '\n' + c + (c.endsWith('\n') ? '' : '\n') + '//@end\n';
+    }
+    b += '\nThis part failed:\n//@part ' + id + ' | ' + status + '\n' + (code == null ? '' : code);
+    if (code != null && !code.endsWith('\n')) b += '\n';
+    b += '//@end\nThe phone reported this error: ' + error + '\n'
+      + 'Write this ONE part again, fixed, in the same format (//@part ' + id + ' | ... then the code then //@end) and nothing else.'
+      + ' If the real cause is that another part does not set something this part needs, make this part safe on its own (check it first, or set it here in G.onStart).';
+    return b;
+  },
+  unsafe(code) {
+    if (code == null) return null;
+    const bad = unsafeWord(code);
+    if (bad) return 'it uses ' + bad + ', which the game studio does not allow (only G, S and plain JavaScript)';
+    const m = TIMERS.exec(String(code).replace(COMMENTS, '$1'));
+    return m ? 'it uses ' + m[0] + ': use G.after / G.every for timers and G.onTick for every frame (only G, S and plain JavaScript)' : null;
+  },
+};
 
 // ------------------------------------------------------------ 🔌 the PCB studio (the phone's Pcb.java)
 
@@ -396,5 +744,5 @@ const LAB = {
 
 module.exports = {
   INR, PRICES, price, cost, rupees, STUDIOS, Problem, ApiError, provider, company, label, modelFor, engine,
-  amt, fine, money, asks, cap, sse, stream, why, mend, jsonIn, WORK, PCB, LAB, PROMPTS: P,
+  amt, fine, money, asks, cap, sse, stream, why, mend, jsonIn, WORK, GAME, PCB, LAB, PROMPTS: P, Parser, cleanId, unsafeWord,
 };

@@ -4,7 +4,9 @@
 // AI, camera, mic, sharing) are said plainly; this window has no network. 3.3A: a circuit or a PCB changed here is kept on the
 // laptop at once and goes to his phone on 📱 (or when this window closes) — through Jarvis PC, never from this page.
 // 🎨 3.3C: the PCB studio's and the circuit lab's AI on the laptop: the cost first, his tap, Jarvis PC asks his chosen AI with
-// the laptop's own keys (this page never sees a key and has no network), the month's limit shared with his phone.
+// the laptop's own keys (this page never sees a key and has no network), the month's limit shared with his phone. C2 + C3: the
+// 🛠️ 3D workshop's and the 🎮 game studio's AI too — Jarvis PC hands each part the AI writes to the stage through this page,
+// and passes the stage's own answer back; the AI's code still runs only in the stage's sealed frame.
 (function () {
   'use strict';
   const jv = window.jv;
@@ -12,8 +14,8 @@
   const PAGE = { '3d': 'jstudio://workshop/harness.html', game: 'jstudio://games/harness.html', lab: 'jstudio://circuit/lab.html', pcb: 'jstudio://pcb/pcb.html' };
   const KIND_TE = { '3d': '🛠️ 3D', game: '🎮 ఆట', lab: '⚡ సర్క్యూట్', pcb: '🔌 PCB' };
   const PHONE_ONLY = '📱 ఇది ఫోన్‌లోనే పనిచేస్తుంది (ల్యాప్‌టాప్‌లో చూడటానికి మాత్రమే).';
-  const AI_ONLY = '🤖 ఈ AI పని ఇంకా ఫోన్‌లోనే — ఫోన్‌లో అడగండి. (ల్యాప్‌టాప్‌లో 🔌 PCB, ⚡ సర్క్యూట్ AI పనిచేస్తాయి.)';
-  const STUDIO_TE = { pcb: '🔌 PCB స్టూడియో', lab: '⚡ సర్క్యూట్ ల్యాబ్' };
+  const AI_ONLY = '🤖 ఈ AI పని ఇంకా ఫోన్‌లోనే — ఫోన్‌లో అడగండి. (ల్యాప్‌టాప్‌లో 🔌 PCB, ⚡ సర్క్యూట్, 🛠️ 3D, 🎮 ఆటల AI పనిచేస్తాయి.)';
+  const STUDIO_TE = { pcb: '🔌 PCB స్టూడియో', lab: '⚡ సర్క్యూట్ ల్యాబ్', workshop: '🛠️ వర్క్‌షాప్ (3D)', game: '🎮 గేమ్ స్టూడియో' };
   const PICK_WHAT = { new: 'ఐడియా నుంచి ఒక కొత్త బోర్డ్‌కి ఖర్చు', edit: 'ఈ బోర్డ్‌లో ఒక మార్పుకి ఖర్చు', help: '✅ చెక్ లో తప్పులకి AI సహాయం ఖర్చు', review: '👨‍🔧 సీనియర్ ఇంజనీర్ రివ్యూ ఖర్చు' };
   let rec = null, it = null, kind = '', port = null, frame = null;
   const st = { quietUntil: 0, startAt: 0, spin: true, apart: false, labels: true, night: false, full: false, ok: 0, bad: [], playing: false, paused: false, muted: false, best: 0, toldEdits: false };
@@ -21,7 +23,8 @@
 
   // ------------------------------------------------------------ small helpers
 
-  function send(m) { if (port) port.postMessage(JSON.stringify(m)); }
+  const later = [];   // (🎨 a stage being started again: what Jarvis PC sends meanwhile goes on once it is up)
+  function send(m) { if (port) port.postMessage(JSON.stringify(m)); else if (frame && later.length < 400) later.push(m); }
   function status(t, cls) { const s = $('status'); s.textContent = t || ''; s.className = 'status' + (cls ? ' ' + cls : ''); }
   let toastT = 0;
   function toast(t, ms, action) {
@@ -71,6 +74,7 @@
     const st2 = rec.state || '';
     phoneBtn.textContent = rec.dirty ? '📱 ఫోన్‌కి పంపు •' : st2 === 'sending' ? '⏳ ఫోన్‌కి వెళ్తోంది' : st2 === 'onphone' ? '✅ ఫోన్‌లో ఉంది' : st2 === 'failed' ? '⚠️ మళ్ళీ పంపు' : '📱 ఫోన్‌కి పంపు';
     phoneBtn.classList.toggle('main', !!rec.dirty || st2 === 'failed');
+    phoneBtn.style.display = rec.id ? '' : 'none';   // (a new 3D model / game: once the AI has made it)
     phoneBtn.title = rec.stateTe || 'ఇక్కడ చేసినవి / మార్చినవి ఫోన్‌లో సేవ్ (window మూసినప్పుడు కూడా తనంతట వెళ్తాయి)';
     if (rec.title) $('title').textContent = rec.title;
   }
@@ -100,7 +104,10 @@
     head.append(h, x);
     const sub = document.createElement('div');
     sub.className = 'picksub';
-    sub.textContent = (which === 'lab' ? (kind === 'edit' ? 'ఈ బోర్డ్‌లో మార్పుకి ఖర్చు' : 'ఒక కొత్త సర్క్యూట్ బోర్డ్‌కి ఖర్చు') : (PICK_WHAT[kind] || PICK_WHAT.new))
+    sub.textContent = (which === 'lab' ? (kind === 'edit' ? 'ఈ బోర్డ్‌లో మార్పుకి ఖర్చు' : 'ఒక కొత్త సర్క్యూట్ బోర్డ్‌కి ఖర్చు')
+      : which === 'workshop' ? (kind === 'edit' ? 'ఈ బొమ్మలో ఒక మార్పు / ప్రశ్నకి ఖర్చు' : words ? 'ఈ బొమ్మకి ఖర్చు' : 'ఒక 3D బొమ్మకి ఖర్చు')
+      : which === 'game' ? (kind === 'fix' ? '🔧 ఒక తప్పు సరిచేయడానికి ఖర్చు' : words ? 'ఈ ఆటకి ఖర్చు' : 'ఒక ఆట తయారీకి ఖర్చు')
+      : (PICK_WHAT[kind] || PICK_WHAT.new))
       + ' · మీ ల్యాప్‌టాప్ keys తో · Jarvis తనంతట ఎంచుకోదు';
     const list = document.createElement('div');
     list.className = 'picklist';
@@ -132,6 +139,248 @@
     for (const t of r.notes || []) { const n = document.createElement('div'); n.className = 'picknote'; n.textContent = t; list.appendChild(n); }
   }
 
+  /** 📖 A long answer about the model (the part it is about glows on the stage). */
+  function card(title, text) {
+    const sh = $('pick');
+    sh.textContent = '';
+    const box = document.createElement('div');
+    box.className = 'pickbox';
+    const head = document.createElement('div');
+    head.className = 'pickhead';
+    const h = document.createElement('b');
+    h.textContent = '📖 ' + (title || 'జవాబు');
+    const x = document.createElement('button');
+    x.type = 'button'; x.textContent = '✕'; x.title = 'మూసేయి'; x.onclick = () => { sh.classList.remove('on'); send({ t: 'unpick' }); };
+    head.append(h, x);
+    const body = document.createElement('div');
+    body.className = 'cardtext';
+    body.textContent = text || '';
+    box.append(head, body);
+    sh.appendChild(box);
+    sh.classList.add('on');
+  }
+
+  // ------------------------------------------------------------ 🎨 3.3C (C2 + C3): 🛠️ 3D / 🎮 game AI (the box over the stage)
+
+  const BUILD = {
+    busy: false, mode: '', forceNew: false, picked: null, t0: 0, model: '', money: '', quoteT: 0, broken: null, undo: false, has: false, used: false, chars: 0, cost: 0, glowT: 0,
+    which() { return kind === 'game' ? 'game' : 'workshop'; },
+    bar() {
+      const b = $('aibar');
+      b.classList.add('on');
+      const row = document.createElement('div');
+      row.className = 'airow';
+      const inp = document.createElement('input');
+      inp.id = 'aiin'; inp.type = 'text'; inp.maxLength = 1500; inp.spellcheck = false;
+      inp.addEventListener('input', () => { clearTimeout(BUILD.quoteT); BUILD.quoteT = setTimeout(() => BUILD.quote(), 450); });
+      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); BUILD.go(); } });
+      const go = document.createElement('button');
+      go.id = 'aigo'; go.type = 'button'; go.className = 'main'; go.onclick = () => BUILD.go();
+      row.append(inp, go);
+      if (kind === 'game') {
+        const fix = document.createElement('button');
+        fix.id = 'aifix'; fix.type = 'button'; fix.textContent = '🔧 సరిచేయి'; fix.onclick = () => BUILD.fix();
+        row.appendChild(fix);
+      } else {
+        const undo = document.createElement('button');
+        undo.id = 'aiundo'; undo.type = 'button'; undo.textContent = '↶ వెనక్కి'; undo.title = 'ఇక్కడ చేసిన చివరి మార్పు తీసేయి (₹0)'; undo.onclick = () => BUILD.zero3d('undo');
+        row.appendChild(undo);
+      }
+      const stop = document.createElement('button');
+      stop.id = 'aistop'; stop.type = 'button'; stop.className = 'warn'; stop.textContent = '⏹ ఆపు'; stop.title = 'AI తయారీ ఆపు (ఇప్పటిదాకా అయిన ఖర్చు పడుతుంది)';
+      stop.onclick = () => jv.aiStop();
+      row.appendChild(stop);
+      const q = document.createElement('div');
+      q.id = 'aiquote'; q.className = 'aiquote';
+      const rows = document.createElement('div');
+      rows.id = 'airows'; rows.className = 'airows';
+      b.append(row, q, rows);
+      BUILD.look();
+    },
+    changing() { return kind === '3d' && BUILD.has && !BUILD.forceNew; },
+    look() {
+      const inp = $('aiin');
+      if (!inp) return;
+      inp.placeholder = kind === 'game' ? 'ఏ ఆట? ఉదా: బైక్ రేస్, దారిలో కాయిన్లు పట్టుకోవాలి, 3 లైఫ్‌లు'
+        : BUILD.changing() ? 'మార్పు చెప్పండి, లేదా అడగండి: ఉదా: చక్రాలు పెద్దవి చెయ్ · ఇది ఏంటి? (ముందు ఒక భాగం నొక్కండి)'
+          : 'ఏం తయారు చేయాలి? ఉదా: 4 రెక్కల ఎరుపు డ్రోన్, కింద కెమెరాతో';
+      inp.disabled = BUILD.busy;
+      $('aigo').textContent = kind === 'game' ? '🎮 తయారు చేయి' : BUILD.changing() ? '✏️ పంపు' : '🛠️ తయారు చేయి';
+      $('aigo').disabled = BUILD.busy;
+      $('aistop').style.display = BUILD.busy ? '' : 'none';
+      if ($('aifix')) $('aifix').style.display = BUILD.broken && !BUILD.busy ? '' : 'none';
+      if ($('aiundo')) $('aiundo').style.display = BUILD.undo && !BUILD.busy ? '' : 'none';
+      if (kind === 'game' && GAME.play) GAME.look();
+    },
+    async quote() {
+      const q = $('aiquote');
+      if (!q || BUILD.busy) return;
+      const w = $('aiin').value.trim();
+      let r;
+      try { r = await jv.bQuote(w, BUILD.forceNew ? 'build' : ''); } catch { r = null; }
+      if (!r || BUILD.busy) return;
+      BUILD.chars = r.chars || 0;
+      q.textContent = '';
+      const what = r.mode === 'change' ? (w ? 'ఈ మార్పు / ప్రశ్నకి' : 'ఒక మార్పు / ప్రశ్నకి') : kind === 'game' ? (w ? 'ఈ ఆటకి' : 'ఒక ఆటకి') : (w ? 'ఈ బొమ్మకి' : 'ఒక బొమ్మకి');
+      const t = document.createElement('span');
+      t.textContent = r.model ? `🤖 AI: ${r.model} · ${what} సుమారు ${r.money}` : '🤖 AI ఎంచుకోలేదు';
+      const ch = document.createElement('button');
+      ch.type = 'button'; ch.className = 'linkish'; ch.textContent = '🔁 మార్చు';
+      ch.onclick = () => pickModel(BUILD.which(), r.mode === 'change' ? 'edit' : 'new', w, BUILD.chars, () => BUILD.quote());
+      q.append(t, ch);
+      if (kind === '3d' && BUILD.has) {
+        const nw = document.createElement('button');
+        nw.type = 'button'; nw.className = 'linkish';
+        nw.textContent = BUILD.forceNew ? '↩ ఈ బొమ్మలోనే మార్పు' : '🆕 కొత్త బొమ్మ';
+        nw.title = BUILD.forceNew ? 'ఈ బొమ్మకే మార్పు / ప్రశ్న' : 'ఈ బొమ్మ షెల్ఫ్‌లో ఉంటుంది; కొత్తది ఇక్కడ తయారవుతుంది';
+        nw.onclick = () => { BUILD.forceNew = !BUILD.forceNew; BUILD.look(); BUILD.quote(); $('aiin').focus(); };
+        q.appendChild(nw);
+      }
+      if (r.month) { const m = document.createElement('span'); m.className = 'mo'; m.textContent = r.month + ' (ఫోన్ + ల్యాప్‌టాప్)'; q.appendChild(m); }
+      if (!r.ok && r.why) { const y = document.createElement('div'); y.className = 'why'; y.textContent = r.why; q.appendChild(y); }
+      if (kind === 'game' && BUILD.broken) {
+        let f = null;
+        try { f = await jv.bQuote('', 'fix'); } catch { /* */ }
+        if (f && f.money) { const y = document.createElement('div'); y.className = 'small'; y.textContent = `🔧 ఆటలో ఒక తప్పు ఉంది: సరిచేయడానికి సుమారు ${f.money} (నొక్కితేనే).`; q.appendChild(y); }
+      }
+      q.appendChild(Object.assign(document.createElement('div'), { className: 'small', textContent: kind === 'game'
+        ? 'ఆడటం ₹0, నెట్ లేకుండా. తయారు చేయి నొక్కితేనే AI కి వెళ్తుంది; అయ్యాక ఆట తనంతట తానే ఆడి చూసుకుంటుంది.'
+        : '₹0 (AI కి వెళ్ళవు): విడదీయి · కలుపు · పై నుంచి · రాత్రి · పేర్లు · వెనక్కి … · ఒక భాగం నొక్కి "ఇది ఏంటి?" అడగొచ్చు. ✏️ / 🛠️ నొక్కితేనే AI కి వెళ్తుంది.' }));
+    },
+    async go(how) {
+      const inp = $('aiin'), w = inp.value.trim();
+      if (!w) { inp.focus(); return; }
+      if (BUILD.busy) { status('ఒక పని ఇంకా జరుగుతోంది. అది అయ్యాక చెప్పండి, లేదా ⏹ ఆపు నొక్కండి.', 'bad'); return; }
+      $('aigo').disabled = true;
+      let r;
+      try { r = await jv.bAsk(w, BUILD.changing() ? BUILD.picked : null, how || (BUILD.forceNew ? 'build' : '')); } catch (e) { r = { fail: 'Jarvis PC జవాబు ఇవ్వలేదు.' }; }
+      $('aigo').disabled = BUILD.busy;
+      if (r && r.zero === 'paint') {   // (his own colour is ₹0 on the phone; here he may still choose the AI for it)
+        status('🎨 రంగు / మెటీరియల్ మాత్రమే మార్చడం ఫోన్ వర్క్‌షాప్‌లో ₹0 (🎨). ఇక్కడ AI తో మార్చాలంటే “🤖 AI తో మార్చు” నొక్కండి (ఖర్చు కింద లైన్‌లో).', 'bad');
+        toast('🎨 ఇది రంగు మార్పు — ఫోన్‌లో ₹0. ఇక్కడ AI తో చేయాలా?', 12000, { label: '🤖 AI తో మార్చు', fn: () => { $('toast').classList.remove('on'); BUILD.go('ai'); } });
+        return;
+      }
+      if (r && r.zero) { inp.value = ''; BUILD.zero3d(r.zero); return; }
+      if (r && r.fail) { status('✗ ' + r.fail, 'bad'); toast('✗ ' + r.fail, 8000); return; }
+      if (r && r.started) inp.value = '';
+    },
+    async fix() {
+      if (BUILD.busy || !BUILD.broken) return;
+      let r;
+      try { r = await jv.bFix(BUILD.broken); } catch { r = { fail: 'Jarvis PC జవాబు ఇవ్వలేదు.' }; }
+      if (r && r.fail) { status('✗ ' + r.fail, 'bad'); toast('✗ ' + r.fail, 8000); }
+    },
+    /** A ₹0 word (or ↶): done here, never sent to the AI. */
+    async zero3d(cmd) {
+      const spinOff = () => { st.spin = false; send({ t: 'spin', on: false }); MODEL.sync(); };
+      const say = (t) => { status(t + ' · ₹0', 'good'); };
+      switch (cmd) {
+        case 'explode': st.apart = true; send({ t: 'explode', on: true }); MODEL.sync(); return say('💥 విడదీశాను');
+        case 'assemble': st.apart = false; send({ t: 'explode', on: false }); MODEL.sync(); return say('🧩 కలిపాను');
+        case 'top': case 'front': case 'back': case 'side': spinOff(); send({ t: 'view', dir: cmd }); return say('👁️ ' + { top: 'పై నుంచి', front: 'ముందు నుంచి', back: 'వెనుక నుంచి', side: 'పక్క నుంచి' }[cmd]);
+        case 'zoom_in': case 'zoom_out': send({ t: 'zoom', in: cmd === 'zoom_in' }); return say(cmd === 'zoom_in' ? '🔍 దగ్గరగా' : '🔍 దూరంగా');
+        case 'spin_on': case 'spin_off': st.spin = cmd === 'spin_on'; send({ t: 'spin', on: st.spin }); MODEL.sync(); return say(st.spin ? '🔄 తిరుగుతోంది' : '⏸ తిరగడం ఆపాను');
+        case 'night': case 'day': st.night = cmd === 'night'; send({ t: 'light', mode: cmd }); MODEL.sync(); return say(st.night ? '🌙 రాత్రి' : '☀️ పగలు');
+        case 'center': send({ t: 'frame' }); return say('⟲ మొత్తం బొమ్మ');
+        case 'labels_on': case 'labels_off': st.labels = cmd === 'labels_on'; send({ t: 'labels', on: st.labels }); MODEL.sync(); return say(st.labels ? '🏷️ పేర్లు' : '🏷️ పేర్లు దాచాను');
+        case 'photo': send({ t: 'snap', req: newReq('3d'), clean: true, most: 1600 }); return;
+        case 'xray': st.xray = !st.xray; send({ t: 'xray', on: st.xray }); return say(st.xray ? '🩻 ఎక్స్ రే' : '🩻 ఎక్స్ రే ఆపాను');
+        case 'cut': send({ t: 'cut', on: true }); return say('🔪 లోపల చూపిస్తున్నాను');
+        case 'cut_off': send({ t: 'cut', on: false }); return say('🔪 కోత తీసేశాను');
+        case 'measure': send({ t: 'measure' }); return;
+        case 'replay': send({ t: 'replay' }); return say('🎞️ ఎలా తయారైందో');
+        case 'showall': send({ t: 'showall' }); return say('👁️ అన్నీ');
+        case 'alone': if (!BUILD.picked) return status('ముందు ఒక భాగం నొక్కండి, తర్వాత "ఇది ఒక్కటే".', 'bad'); send({ t: 'isolate', on: true }); return say('🔦 ఇది ఒక్కటే');
+        case 'roof_off': send({ t: 'hide', on: true, match: 'roof' }); return say('🏠 పైకప్పు దాచాను');
+        case 'roof_on': send({ t: 'hide', on: false }); return say('🏠 పైకప్పు పెట్టాను');
+        case 'full_on': case 'full_off': jv.full(cmd === 'full_on'); return;
+        case 'close': jv.close(); return;
+        case 'new': BUILD.forceNew = true; BUILD.look(); BUILD.quote(); $('aiin').focus(); return status('🆕 కొత్త బొమ్మ: ఏం తయారు చేయాలో రాసి 🛠️ తయారు చేయి నొక్కండి (ఇప్పటి బొమ్మ షెల్ఫ్‌లో ఉంటుంది).', 'good');
+        case 'cost': return status(`💰 ఈ బొమ్మకి ఇప్పటిదాకా ${BUILD.cost >= 10 ? '₹' + Math.round(BUILD.cost) : '₹' + BUILD.cost.toFixed(2)} · ఈ నెల లెక్క ⚙️ Settings → 🎨 స్టూడియో మెదడు లో`, 'good');
+        case 'undo': {
+          let r;
+          try { r = await jv.bUndo(); } catch { r = null; }
+          if (r && r.ok) { BUILD.undo = !!r.undo; BUILD.look(); status(r.te, 'good'); BUILD.thumbLater(); } else status((r && r.te) || 'వెనక్కి తీసుకెళ్ళలేకపోయాను.', 'bad');
+          return;
+        }
+        default: return status('📱 ఇది ఫోన్ వర్క్‌షాప్‌లో ₹0 పని — ల్యాప్‌టాప్‌లో ఇంకా లేదు. AI కి పంపలేదు, ఖర్చు ₹0.', 'bad');
+      }
+    },
+    rowsClear() { const r = $('airows'); if (r) { r.textContent = ''; r.classList.remove('on'); } },
+    row(m) {
+      const box = $('airows');
+      if (!box) return;
+      let el = box.querySelector(`[data-id="${CSS.escape(String(m.id || ''))}"]`);
+      if (m.gone) { if (el) el.remove(); return; }
+      if (!el) { el = document.createElement('span'); el.dataset.id = String(m.id || ''); box.appendChild(el); }
+      el.textContent = String(m.text || '');
+      el.className = 'r ' + (m.c || '');
+      box.classList.add('on');
+      box.scrollLeft = box.scrollWidth;
+    },
+    thumbLater() {
+      clearTimeout(BUILD.thumbT);
+      BUILD.thumbT = setTimeout(() => send(kind === 'game' ? { t: 'snap', req: newReq('thumb') } : { t: 'snap', req: newReq('thumb'), clean: true, most: 480 }), 1800);
+    },
+    ai(m) {
+      switch (m.t) {
+        case 'stage':
+          if (!m.m || typeof m.m !== 'object') break;
+          send(m.m.t === 'reset' && kind === 'game' ? Object.assign({}, m.m, { aspect: GAME.aspect() }) : m.m);
+          if (m.m.t === 'reset' && kind === '3d' && st.apart) { st.apart = false; MODEL.sync(); }   // (a fresh bench: put together)
+          break;
+        case 'restage': restage(); break;
+        case 'bstart':
+          BUILD.busy = true; BUILD.used = true; BUILD.mode = m.mode; BUILD.t0 = Date.now(); BUILD.model = m.model || ''; BUILD.money = m.money || '';
+          if (m.mode === 'build' && kind === '3d') { BUILD.has = false; BUILD.forceNew = false; BUILD.picked = null; BUILD.undo = false; }
+          if (m.mode === 'build' && kind === 'game') { st.playing = false; st.paused = false; BUILD.has = false; BUILD.broken = null; }
+          if (m.mode === 'build') { BUILD.rowsClear(); if (m.title) $('title').textContent = m.title; }
+          if (m.mode === 'change') BUILD.rowsClear();
+          $('aiquote').textContent = '';
+          BUILD.look();
+          status(`🧠 ${BUILD.model} ${m.mode === 'change' ? '"' + (m.words || '') + '" ఆలోచిస్తోంది' : m.mode === 'fix' ? 'సరిచేస్తోంది' : kind === 'game' ? 'ఆట ఆలోచిస్తోంది' : 'డిజైన్ ఆలోచిస్తోంది'}… · ${BUILD.money}`);
+          break;
+        case 'bprog': if (BUILD.busy && !m.parts) status(`🧠 ${BUILD.model} ${m.doing || ''}… ${m.secs | 0} సె · ${BUILD.money}`); break;
+        case 'bline': if (BUILD.busy) status(m.text || ''); break;
+        case 'btitle': if (m.title) $('title').textContent = m.title; break;
+        case 'brow': BUILD.row(m); break;
+        case 'broken': BUILD.broken = { id: m.id, msg: '' }; BUILD.look(); BUILD.quote(); break;
+        case 'bdone': {
+          BUILD.busy = false;
+          st.quietUntil = Date.now() + 8000;
+          if (m.id) {   // (kept on the laptop: 📱 sends it to the phone — or by itself when this window closes)
+            rec.id = m.id; rec.origin = rec.origin || 'laptop';
+            if (m.ok && (m.changed || m.mode === 'build' || m.mode === 'fix')) { rec.dirty = true; rec.state = ''; rec.stateTe = ''; }
+            if (phoneBtn) phoneLook(); else phoneButton();
+          }
+          if (m.title) { rec.title = m.title; $('title').textContent = m.title; document.title = `${m.title} · Jarvis PC`; }
+          if (typeof m.total === 'number') BUILD.cost = m.total;
+          if (kind === '3d') { if (m.parts > 0) BUILD.has = true; BUILD.undo = !!m.undo; if (m.changed || (m.mode === 'build' && m.ok)) { BUILD.picked = null; BUILD.thumbLater(); } }
+          if (kind === 'game') {
+            if (m.ok) { BUILD.has = true; st.best = m.best || 0; st.playing = false; st.paused = false; it = it || {}; it.how = m.how || ''; BUILD.thumbLater(); }
+            BUILD.broken = m.broken ? (BUILD.broken || { id: '', msg: '' }) : null;
+          }
+          const first = String(m.line || '').split('\n')[0];
+          status(first, m.ok ? 'good' : 'bad');
+          if (m.newWhat) { $('aiin').value = m.newWhat; BUILD.forceNew = true; }
+          if (m.answer) {
+            if (m.card) card(m.aboutName || m.aboutLabel || rec.title, m.answer);
+            else toast('💬 ' + m.answer, 12000);
+            if (m.about) {
+              send({ t: 'glow', id: m.about, label: m.aboutLabel || '' });
+              clearTimeout(BUILD.glowT);
+              if (!m.card) BUILD.glowT = setTimeout(() => send({ t: 'unpick' }), 7000);
+            }
+          } else if (m.said) toast((m.ok ? '' : '⚠️ ') + m.said, 9000);
+          BUILD.look();
+          BUILD.quote();
+          break;
+        }
+        default: break;
+      }
+    },
+  };
+
   function common() {
     sep();
     const f = button('⛶', 'పూర్తి స్క్రీన్ (Esc తో బయటకి)', () => jv.full(!st.full));
@@ -142,34 +391,61 @@
   // ------------------------------------------------------------ 🛠️ a 3D model (the phone's workshop stage)
 
   const MODEL = {
+    btn: {},
     tools() {
-      const spin = button('🔄 తిప్పు', 'తనంతట తిరగటం', () => { st.spin = !st.spin; send({ t: 'spin', on: st.spin }); toggle(spin, st.spin); });
-      toggle(spin, st.spin);
-      const apart = button('💥 విడదీయి', 'భాగాలు విడదీసి చూపించు', () => { st.apart = !st.apart; send({ t: 'explode', on: st.apart }); toggle(apart, st.apart); });
-      const names = button('🏷️ పేర్లు', 'భాగాల పేర్లు', () => { st.labels = !st.labels; send({ t: 'labels', on: st.labels }); toggle(names, st.labels); });
-      toggle(names, st.labels);
-      const night = button('🌙 రాత్రి', 'రాత్రి / పగలు వెలుగు', () => { st.night = !st.night; send({ t: 'light', mode: st.night ? 'night' : 'day' }); toggle(night, st.night); });
+      const b = MODEL.btn;
+      b.spin = button('🔄 తిప్పు', 'తనంతట తిరగటం', () => { st.spin = !st.spin; send({ t: 'spin', on: st.spin }); MODEL.sync(); });
+      b.apart = button('💥 విడదీయి', 'భాగాలు విడదీసి చూపించు', () => { st.apart = !st.apart; send({ t: 'explode', on: st.apart }); MODEL.sync(); });
+      b.names = button('🏷️ పేర్లు', 'భాగాల పేర్లు', () => { st.labels = !st.labels; send({ t: 'labels', on: st.labels }); MODEL.sync(); });
+      b.night = button('🌙 రాత్రి', 'రాత్రి / పగలు వెలుగు', () => { st.night = !st.night; send({ t: 'light', mode: st.night ? 'night' : 'day' }); MODEL.sync(); });
+      MODEL.sync();
       sep();
       for (const [dir, te] of [['front', 'ముందు'], ['side', 'పక్క'], ['top', 'పైన'], ['iso', 'వాలుగా']]) {
-        button(te, te + ' నుంచి చూడు', () => { st.spin = false; toggle(spin, false); send({ t: 'spin', on: false }); send({ t: 'view', dir }); });
+        button(te, te + ' నుంచి చూడు', () => { st.spin = false; MODEL.sync(); send({ t: 'spin', on: false }); send({ t: 'view', dir }); });
       }
       button('⟲ మొత్తం', 'మొత్తం బొమ్మ కనిపించేలా', () => send({ t: 'frame' }));
       button('📸 ఫోటో', 'ఈ వ్యూ PNG గా సేవ్', () => send({ t: 'snap', req: newReq('3d'), clean: true, most: 1600 }));
-      $('hint').textContent = '🖱️ లాగితే తిరుగుతుంది · వీల్ = జూమ్ · కుడి క్లిక్ లాగితే జరుగుతుంది';
+      const sp = rec.origin === 'showpiece';
+      if (!sp) phoneButton();
+      $('hint').textContent = '🖱️ లాగితే తిరుగుతుంది · వీల్ = జూమ్ · కుడి క్లిక్ లాగితే జరుగుతుంది' + (sp ? '' : ' · ఒక భాగం నొక్కితే దాని పేరు (అప్పుడు "ఇది …" అని అడగొచ్చు)');
+      if (!sp) BUILD.bar();
+    },
+    sync() { const b = MODEL.btn; if (b.spin) { toggle(b.spin, st.spin); toggle(b.apart, st.apart); toggle(b.names, st.labels); toggle(b.night, st.night); } },
+    /** (a fresh stage got the model again) his view settings again. */
+    again() {
+      if (!st.spin) send({ t: 'spin', on: false });
+      if (st.apart) send({ t: 'explode', on: true, turn: false });
+      if (st.night) send({ t: 'light', mode: 'night' });
+      if (!st.labels) send({ t: 'labels', on: false });
     },
     start() {
+      if (!it) {
+        send({ t: 'reset' });
+        status('🛠️ కొత్త 3D బొమ్మ: పైన ఏం కావాలో రాసి 🛠️ తయారు చేయి నొక్కండి · మీ ల్యాప్‌టాప్ AI తో, ఖర్చు ముందే చూపిస్తాను', 'good');
+        BUILD.quote();
+        return;
+      }
       status('బెంచ్ మీద పెడుతున్నాను…');
       send({ t: 'reset' });
       for (const p of it.parts) send({ t: 'part', id: p.id, code: p.code, label: p.label || p.status || p.id });
       send({ t: 'gone', list: it.gone || [] });
       send({ t: 'paint', list: it.paints || [] });
+      BUILD.has = it.parts.length > 0;
+      BUILD.cost = it.cost || 0;
+      if ($('aiin')) { BUILD.look(); BUILD.quote(); }
     },
     from(m) {
-      if (m.t === 'ok') { st.ok++; status(`✓ ${st.ok} / ${it.parts.length} భాగాలు${st.bad.length ? ` · ⚠️ ${st.bad.length} నడవలేదు` : ''}`, st.bad.length ? 'bad' : 'good'); }
-      else if (m.t === 'err') { st.bad.push(m.id); status(`✓ ${st.ok} / ${it.parts.length} భాగాలు · ⚠️ ${st.bad.length} నడవలేదు`, 'bad'); }
-      else if (m.t === 'pick' && m.label) status('👆 ' + m.label);
+      if ((m.t === 'ok' || m.t === 'err') && !BUILD.used && it) {
+        if (m.t === 'ok') st.ok++; else st.bad.push(m.id);
+        status(`✓ ${st.ok} / ${it.parts.length} భాగాలు${st.bad.length ? ` · ⚠️ ${st.bad.length} నడవలేదు` : ''}`, st.bad.length ? 'bad' : 'good');
+      } else if (m.t === 'pick') {
+        BUILD.picked = m.id ? { id: String(m.id), name: String(m.label || '') } : null;
+        if (m.id && m.label) status('👆 ' + m.label + (BUILD.changing() ? ' · ఇప్పుడు "ఇది …" అని అడిగితే ఈ భాగం గురించే' : ''));
+      } else if (m.t === 'size') status(`📏 ${m.label ? m.label + ': ' : ''}${m.w} × ${m.h} × ${m.d} సెం.మీ (వెడల్పు × ఎత్తు × లోతు) · ₹0`, 'good');
       else if (m.t === 'file' && reqs[m.req]) {
+        const what = reqs[m.req];
         delete reqs[m.req];
+        if (what === 'thumb') { if (m.data) jv.thumb(m.data).catch(() => {}); return; }
         if (m.data) saveFile(`${safeName(rec.title)} 3D ${stamp()}.png`, m.data, 'b64');
       }
     },
@@ -183,20 +459,38 @@
       GAME.pause = button('⏸ ఆపు', 'ఆటని ఆపు / మళ్ళీ', () => { if (st.paused) send({ t: 'resume' }); else send({ t: 'pause' }); });
       GAME.pause.disabled = true;
       const mute = button('🔊', 'శబ్దం ఆపు / పెట్టు', () => { st.muted = !st.muted; send({ t: 'mute', on: st.muted }); mute.textContent = st.muted ? '🔇' : '🔊'; });
+      phoneButton();
       $('hint').textContent = '🖱️ క్లిక్ / లాగటం = టచ్ · ← → ↑ ↓ = ఫోన్ వంచినట్టు';
+      BUILD.bar();
+      GAME.look();
     },
     aspect() { const r = $('stage').getBoundingClientRect(); return r.width > 0 && r.height > 0 ? Math.max(r.width, r.height) / Math.min(r.width, r.height) : 1.6; },
     start() {
+      if (!it) {
+        send({ t: 'reset', screen: 'portrait', aspect: GAME.aspect(), best: 0, how: '', title: '', hero: '' });
+        status('🎮 కొత్త ఆట: పైన ఏ ఆట కావాలో రాసి 🎮 తయారు చేయి నొక్కండి · మీ ల్యాప్‌టాప్ AI తో, ఖర్చు ముందే చూపిస్తాను', 'good');
+        BUILD.quote();
+        return;
+      }
       st.best = it.best || 0;
+      BUILD.has = true;
+      BUILD.cost = it.cost || 0;
+      if (it.brokenId) BUILD.broken = { id: it.brokenId, msg: it.brokenMsg || '' };
       status((it.how ? 'ఎలా ఆడాలి: ' + it.how + ' · ' : '') + '▶ ఆడు నొక్కండి');
       send({ t: 'reset', screen: it.screen, aspect: GAME.aspect(), best: st.best, how: it.how || '', title: it.title || '', hero: it.heroPng || '' });
       for (const p of it.parts) send({ t: 'part', id: p.id, code: p.code });
       send({ t: 'preview' });
+      BUILD.look(); BUILD.quote();
     },
-    go() { send({ t: 'start', best: st.best }); st.playing = true; st.paused = false; GAME.look(); status(`🎮 ఆట నడుస్తోంది · 🏆 ${st.best}`, 'good'); if (frame) frame.focus(); },
+    go() {
+      if (!BUILD.has || BUILD.busy) return;
+      send({ t: 'start', best: st.best }); st.playing = true; st.paused = false; GAME.look(); status(`🎮 ఆట నడుస్తోంది · 🏆 ${st.best}`, 'good'); if (frame) frame.focus();
+    },
     look() {
+      if (!GAME.play) return;
       GAME.play.textContent = st.playing ? '↻ మళ్ళీ' : '▶ ఆడు';
-      GAME.pause.disabled = !st.playing;
+      GAME.play.disabled = !BUILD.has || BUILD.busy;
+      GAME.pause.disabled = !st.playing || BUILD.busy;
       GAME.pause.textContent = st.paused ? '▶ కొనసాగించు' : '⏸ ఆపు';
     },
     from(m) {
@@ -206,7 +500,13 @@
         if (s > st.best) { st.best = s; toast(`🏆 కొత్త రికార్డు: ${s}`, 5000); } else toast((m.won ? '🎉 గెలిచారు! ' : 'ఆట అయిపోయింది · ') + `స్కోర్ ${s} · 🏆 ${st.best}`, 5000);
         st.playing = false; st.paused = false; GAME.look(); status(`స్కోర్ ${s} · 🏆 ${st.best} · మళ్ళీ ఆడాలంటే ↻`);
       } else if (m.t === 'exit') { st.playing = false; st.paused = false; GAME.look(); send({ t: 'preview' }); }
-      else if (m.t === 'err') status('⚠️ ఆటలో ఒక భాగం నడవలేదు' + (m.id ? ' (' + m.id + ')' : ''), 'bad');
+      else if (m.t === 'err' && m.state === 'play' && !BUILD.busy) {
+        BUILD.broken = { id: String(m.id || ''), msg: String(m.msg || '') };
+        st.playing = false; st.paused = false;
+        BUILD.look(); BUILD.quote();
+        status('⚠️ ఆటలో ఒక తప్పు వచ్చింది' + (m.id ? ' (' + m.id + ')' : '') + '. 🔧 సరిచేయి నొక్కండి (ఖర్చు ముందు చూపిస్తాను).', 'bad');
+      } else if (m.t === 'err' && !BUILD.busy) status('⚠️ ఆటలో ఒక భాగం నడవలేదు' + (m.id ? ' (' + m.id + ')' : ''), 'bad');
+      else if (m.t === 'file' && reqs[m.req]) { const what = reqs[m.req]; delete reqs[m.req]; if (what === 'thumb' && m.data) jv.thumb(m.data).catch(() => {}); }
     },
     keys: { ArrowLeft: false, ArrowRight: false, ArrowUp: false, ArrowDown: false },
     key(k, down) {
@@ -410,6 +710,8 @@
 
   // ------------------------------------------------------------ start
 
+  const AI_STAGE = () => (kind === '3d' || kind === 'game') && rec.origin !== 'showpiece';
+
   function connect() {
     const ch = new MessageChannel();
     port = ch.port1;
@@ -417,11 +719,44 @@
       let m = ev.data;
       if (typeof m === 'string') { try { m = JSON.parse(m); } catch { return; } }
       if (!m || typeof m !== 'object' || typeof m.t !== 'string') return;
+      if (AI_STAGE() && (m.t === 'ok' || m.t === 'err' || m.t === 'tested')) jv.stageSaid(m).catch(() => {});   // (🎨 3.3C: Jarvis PC waits for these)
       Promise.resolve(KIND[kind].from(m)).catch(() => {});
     };
     frame.contentWindow.postMessage('jarvis-port', '*', [ch.port2]);
     st.startAt = Date.now();
-    Promise.resolve(KIND[kind].start()).catch((e) => status('తెరవలేకపోయాను: ' + e.message, 'bad'));
+    const own = () => { later.length = 0; return Promise.resolve(KIND[kind].start()).catch((e) => status('తెరవలేకపోయాను: ' + e.message, 'bad')); };
+    if (!AI_STAGE()) { own(); return; }
+    // 🎨 a 3D model / game the AI is making or changed here (or a stage started again): Jarvis PC's own copy of what is on it
+    jv.stageReady().then((r) => {
+      if (!r || !Array.isArray(r.msgs)) { own(); return; }
+      for (const x of r.msgs) send(x.t === 'reset' && kind === 'game' ? Object.assign({}, x, { aspect: GAME.aspect() }) : x);
+      for (const x of later.splice(0)) if (x.t !== 'reset') send(x);   // (parts that came while it was starting)
+      if (kind === '3d') MODEL.again();
+      BUILD.has = !!r.title || BUILD.has;
+      if (r.title) $('title').textContent = r.title;
+      BUILD.undo = !!r.undo;
+      if (kind === 'game' && !r.broken) BUILD.broken = null; else if (kind === 'game' && !BUILD.broken) BUILD.broken = { id: '', msg: '' };
+      if (r.busy) { BUILD.busy = true; BUILD.used = true; BUILD.model = r.busy.model; status(`🧠 ${r.busy.model} ఇంకా పని చేస్తోంది…`); }
+      BUILD.look();
+      if (!BUILD.busy) BUILD.quote();
+    }).catch(() => own());
+  }
+
+  function newFrame() {
+    frame = document.createElement('iframe');
+    frame.title = KIND_TE[kind] + ' ' + rec.title;
+    frame.src = PAGE[kind];
+    frame.addEventListener('load', connect, { once: true });
+    $('stage').appendChild(frame);
+  }
+
+  /** 🎨 The stage stopped answering (an endless loop): Jarvis PC stopped it; a fresh one gets what was on it. */
+  function restage() {
+    if (frame) frame.remove();
+    port = null;
+    later.length = 0;
+    status((kind === 'game' ? 'ఆట పేజీ' : '3D స్టేజ్') + ' ఆగిపోయింది (AI కోడ్‌లో ఆగని లూప్?) — మళ్ళీ మొదలుపెడుతున్నాను…', 'bad');
+    setTimeout(newFrame, 1200);   // (the stopped stage's process is gone first: a fresh one for the new stage)
   }
 
   async function boot() {
@@ -431,18 +766,20 @@
     document.title = `${rec.title} · Jarvis PC`;
     $('title').textContent = rec.title;
     $('kind').textContent = rec.origin === 'showpiece' ? '🏆 షోపీస్' : KIND_TE[kind];
-    jv.onState((s) => { if (!s.id || s.id === rec.id) phoneLook(s); });
+    jv.onState((s) => {   // (a new 3D model / game made here: its record's id comes this way)
+      if (!s.id || s.id === rec.id || (!rec.id && AI_STAGE())) { if (s.id) rec.id = s.id; phoneLook(s); }
+    });
     KIND[kind].tools();
     common();
-    frame = document.createElement('iframe');
-    frame.title = KIND_TE[kind] + ' ' + rec.title;
-    frame.src = PAGE[kind];
-    frame.addEventListener('load', connect, { once: true });
-    $('stage').appendChild(frame);
+    newFrame();
   }
 
   // 🎨 3.3C: what Jarvis PC says about this window's AI job (PCB: the page's own messages; the lab: our bar)
-  jv.onAi((m) => { if (kind === 'pcb' && /^ai/.test(String(m.t))) { if (m.t === 'aidone') { st.quietUntil = Date.now() + 8000; status((m.ok ? '🤖 ' : '✗ ') + (m.model || 'AI') + ' · ఖర్చు ' + (m.cost || '₹0'), m.ok ? 'good' : 'bad'); } send(m); } else if (kind === 'lab') LAB.ai(m); });
+  jv.onAi((m) => {
+    if (kind === 'pcb' && /^ai/.test(String(m.t))) { if (m.t === 'aidone') { st.quietUntil = Date.now() + 8000; status((m.ok ? '🤖 ' : '✗ ') + (m.model || 'AI') + ' · ఖర్చు ' + (m.cost || '₹0'), m.ok ? 'good' : 'bad'); } send(m); }
+    else if (kind === 'lab') LAB.ai(m);
+    else if (kind === '3d' || kind === 'game') BUILD.ai(m);
+  });
   // keys pressed anywhere in this window (the frame too) come from Jarvis PC itself: arrows tilt a game
   jv.onKey((k) => { if (kind === 'game') GAME.key(k.key, !!k.down); });
   window.addEventListener('keydown', (e) => { if (kind === 'game' && e.key in GAME.keys) e.preventDefault(); });

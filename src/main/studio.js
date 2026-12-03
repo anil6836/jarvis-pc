@@ -3,8 +3,9 @@
 // laptop. The phone sends one with the link kind "show" (his tap on 💻 in the phone's studio shelf); it is kept here
 // (data\studio, newest 300) and opened in a viewer window that runs the phone's OWN studio page (src/studios, copied by
 // tools/copy-studios.js). The AI-written code of a 3D model or a game runs only inside the stage's sealed frame, exactly as on
-// the phone, and the viewer windows have no network at all (studioview.js). Changes made on the laptop are not sent back
-// (that is phase 3.3). Pure Node: tested on a desk.
+// the phone, and the viewer windows have no network at all (studioview.js). 3.3A: circuits and PCBs made or changed here go
+// back to the phone ("put"); 🎨 3.3C: so do 3D models and games made or changed by the laptop's studio AI (studiobuild.js).
+// Pure Node: tested on a desk.
 const path = require('node:path');
 
 // The files each phone screen serves (WorkshopActivity / GameStudioActivity / CircuitLabActivity / PcbActivity FILES).
@@ -83,14 +84,21 @@ function clean(kind, it) {
     const gone = (Array.isArray(it.gone) ? it.gone : []).slice(0, 200).filter((g) => g && ids.has(g.id)).map((g) => ({ id: g.id, label: str(g.label, 60) }));
     const paints = (Array.isArray(it.paints) ? it.paints : []).slice(0, 300).filter((x) => x && ids.has(x.id))
       .map((x) => ({ id: x.id, label: str(x.label, 60), kind: str(x.kind, 30), color: str(x.color, 30) }));
-    return { title: title || '3D బొమ్మ', what: str(it.what, 600), model: str(it.model, 80), cost: Math.max(0, num(it.cost)), parts: ps, gone, paints };
+    return { title: title || '3D బొమ్మ', what: str(it.what, 600), model: str(it.model, 80), cost: Math.max(0, num(it.cost)), parts: ps, gone, paints,
+      // (🎨 3.3C: what the phone keeps with a model, for one made or changed here)
+      say: str(it.say, 240), estimated: !!it.estimated, repairs: Math.max(0, Math.round(num(it.repairs))), seconds: Math.round(num(it.seconds)) || -1,
+      changes: Math.max(0, Math.round(num(it.changes))) };
   }
   if (kind === 'game') {
     const ps = parts(it.parts, 120, 200000, 3_000_000);
     const hero = it.heroPng ? picture(it.heroPng, 2_800_000) : null;
     if (hero && hero.mime !== 'image/png') throw new Bad('ఆట బొమ్మ సరిగ్గా లేదు');
+    const broken = typeof it.brokenId === 'string' && ps.some((p) => p.id === it.brokenId) ? it.brokenId : '';
     return { title: title || 'ఆట', how: str(it.how, 1200), screen: it.screen === 'landscape' ? 'landscape' : 'portrait',
-      best: Math.max(0, Math.round(num(it.best))), hero: str(it.hero, 40), heroPng: hero ? it.heroPng : '', cost: Math.max(0, num(it.cost)), parts: ps };
+      best: Math.max(0, Math.round(num(it.best))), hero: str(it.hero, 40), heroPng: hero ? it.heroPng : '', cost: Math.max(0, num(it.cost)), parts: ps,
+      // (🎨 3.3C: what the phone keeps with a game, for one made or repaired here)
+      what: str(it.what, 600), model: str(it.model, 80), say: str(it.say, 240), estimated: !!it.estimated, repairs: Math.max(0, Math.round(num(it.repairs))),
+      seconds: Math.round(num(it.seconds)) || -1, brokenId: broken, brokenMsg: broken ? str(it.brokenMsg, 400) : '' };
   }
   if (kind === 'lab') {
     const b = it.board;
@@ -114,6 +122,21 @@ function subOf(kind, it) {
   const d = it.design;
   const w = Math.round(num(d.board && d.board.w)), h = Math.round(num(d.board && d.board.h));
   return `🔌 PCB${w && h ? ` · ${w} × ${h} mm` : ''} · ${d.parts.length} భాగాలు`;
+}
+
+/** What goes to the phone with a "put" (only what its screen keeps; a game's hero picture stays on the phone). */
+const SENDS = new Set(['lab', 'pcb', '3d', 'game']);
+function putItem(kind, it) {
+  if (kind === 'lab') return { title: it.title, board: it.board };
+  if (kind === 'pcb') return { title: it.title, design: it.design };
+  if (kind === '3d') {
+    return { title: it.title, what: it.what || '', model: it.model || '', say: it.say || '', cost: it.cost || 0, estimated: !!it.estimated, repairs: it.repairs || 0,
+      seconds: it.seconds == null ? -1 : it.seconds, changes: it.changes || 0, parts: it.parts.map((p) => ({ id: p.id, status: p.status || p.id, code: p.code })),
+      gone: it.gone || [], paints: it.paints || [] };
+  }
+  return { title: it.title, what: it.what || '', model: it.model || '', how: it.how || '', say: it.say || '', screen: it.screen, best: it.best || 0, hero: it.hero || '',
+    cost: it.cost || 0, estimated: !!it.estimated, repairs: it.repairs || 0, seconds: it.seconds == null ? -1 : it.seconds,
+    parts: it.parts.map((p) => ({ id: p.id, status: p.status || p.id, code: p.code })), broken_id: it.brokenId || '', broken_msg: it.brokenMsg || '' };
 }
 
 class Studio {
@@ -210,7 +233,8 @@ class Studio {
     const r = await this.readRec(old.id);
     if (!r || !r.item) return;
     const t = this.d.now();
-    const copy = { ...old, id: `${old.id}-pc${t.toString(36)}`, key: `${old.key}-pc${t.toString(36)}`, origin: 'laptop', phoneKey: '', ver: 0, dirty: true, state: '', stateTe: '', got: t };
+    const copy = { ...old, id: `${old.id}-pc${t.toString(36)}`, key: old.kind === 'pcb' ? `${old.key}-pc${t.toString(36)}` : String(t),   // (the phone files a circuit / model / game by its time)
+      origin: 'laptop', phoneKey: '', ver: 0, dirty: true, state: '', stateTe: '', got: t };
     const item = { ...r.item, title: r.item.title + ' (ల్యాప్‌టాప్)' };
     if (old.kind === 'pcb') { item.design = { ...item.design, id: `${item.design.id}_pc${t.toString(36)}`.slice(0, 48), name: item.title }; copy.key = item.design.id; copy.id = 'pcb-' + copy.key; }
     let thumb;
@@ -306,7 +330,7 @@ class Studio {
   /** 📱 One laptop record to the phone (his tap, or its viewer closing with changes). */
   async toPhone(id) {
     const rec = this.rec(id);
-    if (!rec || (rec.kind !== 'lab' && rec.kind !== 'pcb')) return { ok: false, te: 'ఇది ఫోన్‌కి పంపేది కాదు.' };
+    if (!rec || !SENDS.has(rec.kind)) return { ok: false, te: 'ఇది ఫోన్‌కి పంపేది కాదు.' };
     if (!this.d.paired()) return { ok: false, te: 'ఫోన్ జత లేదు — ⚙️ Settings → 📱 ఫోన్ జత.' };
     const r = await this.readRec(id);
     if (!r || !r.item) return { ok: false, te: 'ఇది దొరకలేదు.' };
@@ -335,9 +359,9 @@ class Studio {
       if (!rec || !r || !r.item) { this.outbox = this.outbox.filter((x) => x !== e); continue; }
       let thumb = thumbs && thumbs[e.pid];
       if (thumb === undefined) { try { thumb = rec.thumb ? (await this.d.fs.readFile(this.file(e.id, '.thumb'))).toString('base64') : ''; } catch { thumb = ''; } }
-      const item = rec.kind === 'lab' ? { title: r.item.title, board: r.item.board } : { title: r.item.title, design: r.item.design };
+      const item = putItem(rec.kind, r.item);
       const fields = { pid: e.pid, lid: rec.id, rev: e.rev, kind: rec.kind, key: rec.phoneKey || rec.key, base: rec.ver || 0, item };
-      if (thumb && thumb.length <= 600_000) fields.thumb = thumb;
+      if (thumb && thumb.length <= 600_000 && rec.kind === 'lab') fields.thumb = thumb;   // (the phone draws a 3D model's / game's picture itself)
       const ok = await this.d.send('put', fields);
       if (ok) { e.sentAt = now; e.tries = (e.tries || 0) + 1; n++; }
     }
@@ -373,6 +397,38 @@ class Studio {
     return n;
   }
 
+  // ---------------------------------------------------------------- 🎨 3.3C: 3D models and games made / changed by the laptop's studio AI
+
+  /** A 🛠️ model or a 🎮 game the AI made or changed here. id '' (or one no longer here) = a new laptop record. Returns its id. */
+  async saveMade(id, kind, raw) {
+    if (kind !== '3d' && kind !== 'game') throw new Bad('ఇది ఇక్కడ తయారయ్యేది కాదు');
+    const item = clean(kind, raw);
+    const rid = await this.run(async () => {
+      let rec = id ? this.rec(id) : null;
+      if (rec && rec.kind !== kind) rec = null;
+      if (!rec) {
+        let t = this.d.now();
+        while (this.rec(`${kind}-${t}`)) t++;
+        rec = { id: `${kind}-${t}`, kind, key: String(t), origin: 'laptop', phoneKey: '', ver: 0, rev: 0, dirty: false, state: '', stateTe: '', at: t, got: t, thumb: '' };
+      }
+      rec.rev = (rec.rev || 0) + 1; rec.dirty = true; rec.state = ''; rec.stateTe = '';
+      rec.at = this.d.now();
+      await this.store(rec, item, undefined);
+      return rec.id;
+    });
+    this.changed();
+    return rid;
+  }
+
+  /** A small picture of a 3D model / game for the shelf (its window's stage drew it); it does not count as a change. */
+  async setThumb(id, b64) {
+    const rec = this.rec(id), t = picture(b64, 600_000);
+    if (!rec || !t || (rec.kind !== '3d' && rec.kind !== 'game')) return false;
+    await this.run(async () => { await this.write(rec.id + '.thumb', t.buf); rec.thumb = t.mime; await this.saveIndex(); });
+    this.changed();
+    return true;
+  }
+
   // ---------------------------------------------------------------- 🏆 the hand-made 3D showpieces (₹0, read-only)
 
   async showpieces() {
@@ -401,4 +457,4 @@ class Studio {
   }
 }
 
-module.exports = { Studio, clean, studioFile, typeOf, subOf, FILES, KINDS, FRESH_S, MAX_ITEMS, Bad };
+module.exports = { Studio, clean, putItem, studioFile, typeOf, subOf, FILES, KINDS, FRESH_S, MAX_ITEMS, Bad };

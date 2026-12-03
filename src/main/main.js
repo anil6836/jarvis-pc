@@ -30,6 +30,7 @@ const { Studio } = require('./studio');
 const { Viewers } = require('./studioview');
 const { Money } = require('./money');
 const { StudioJobs } = require('./studiojobs');
+const { Builds } = require('./studiobuild');
 
 const ROOT = path.join(__dirname, '..', '..');      // app root (inside app.asar when installed)
 const RENDERER = path.join(__dirname, '..', 'renderer');
@@ -124,10 +125,15 @@ function start() {
       settings: () => store.get(), key: (p) => store.key(p), fetch: fetchFn, money, log, now: () => Date.now(),
       listModels: (prov) => ai.listModels(aiCtx(), prov, 'brain'),
     });
+    // 🎨 3.3C (C2 + C3): 🛠️ 3D / 🎮 game AI — each part onto the window's sealed stage, the stage's own answer back
+    const builds = new Builds({
+      settings: () => store.get(), key: (p) => store.key(p), fetch: fetchFn, money, log, now: () => Date.now(), studio, jobs: studioAi,
+      restartStage: (win) => viewers.restartStage(win), bind: (win, id) => viewers.bind(win, id),
+    });
     viewers = new Viewers({
       electron: { BrowserWindow, session, ipcMain, shell, screen, dialog }, studio, log, fsp: fs.promises, packaged: app.isPackaged,
       paired: () => !!link && link.status().status === 'paired',
-      ai: studioAi,
+      ai: studioAi, builds, kill: (pid) => process.kill(pid),
       setStudioModel: (which, id) => { const s = store.save({ studio: { ...store.get().studio, [which]: id } }); log.info(`settings: studio AI ${which} = ${id || '(none)'}`); send('settings', s); return s; },
       studiosDir: path.join(__dirname, '..', 'studios'), preload: path.join(__dirname, '..', 'preload', 'viewer.js'),
       icon: iconPath('icon.png'), saveDir: path.join(path.dirname(DATA), 'files'),
@@ -475,6 +481,7 @@ function start() {
       try {
         if (kind === 'lab') { const id = await studio.newLab(); return { ok: await viewers.open(id) }; }
         if (kind === 'pcb') return { ok: await viewers.openNewPcb() };
+        if (kind === '3d' || kind === 'game') return { ok: await viewers.openNew(kind) };   // 🎨 3.3C: made by his studio AI
       } catch (e) { log.warn('studio: new ' + e.message); }
       return { ok: false, te: 'తెరవలేకపోయాను.' };
     });
@@ -486,7 +493,7 @@ function start() {
       if (!link || link.status().status !== 'paired') return { ok: false, te: 'ఫోన్ జత లేదు.' };
       return (await money.ask(true)) ? { ok: true, te: 'ఫోన్‌ని అడిగాను. ఫోన్‌లో Jarvis తెరిస్తే వెంటనే, లేకపోతే అరగంటలో వస్తుంది.' } : { ok: false, te: 'ఇప్పుడు ఫోన్‌కి చేరలేదు (ఇంటర్నెట్ చూడండి).' };
     });
-    handle('studio:models', (which) => studioAi.models(['workshop', 'pcb', 'lab'].includes(which) ? which : 'workshop', 'new', '', 0));
+    handle('studio:models', (which) => studioAi.models(['workshop', 'pcb', 'lab', 'game'].includes(which) ? which : 'workshop', 'new', '', 0));
 
     handle('confirm:answer', async (id, yes) => {
       const action = gate.answer(id);

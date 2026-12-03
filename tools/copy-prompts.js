@@ -10,6 +10,8 @@ const { execFileSync } = require('node:child_process');
 const WANT = {
   pcb: ['Pcb.java', ['SYSTEM', 'HELP_SYSTEM', 'PINS_SYSTEM', 'SOLDER_SYSTEM', 'REVIEW_SYSTEM', 'SCAN_EXTRA']],
   lab: ['CircuitLab.java', ['SYSTEM', 'SLD_FORMAT', 'SLD_LINKS']],
+  workshop: ['Workshop.java', ['SYSTEM']],   // (3.3C C2: the 3D workshop)
+  game: ['GameStudio.java', ['SYSTEM']],     // (3.3C C3: the game studio)
 };
 
 /** One Java string literal's text (\" \\ \n \t \' \uXXXX). */
@@ -62,7 +64,7 @@ function main() {
   }
   let commit = '?';
   try { commit = execFileSync('git', ['-C', phone, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim(); } catch { /* */ }
-  out.source = `anil6836/jarvis-android ${commit} (Pcb.java, CircuitLab.java), copied by tools/copy-prompts.js — do not edit here`;
+  out.source = `anil6836/jarvis-android ${commit} (Pcb.java, CircuitLab.java, Workshop.java, GameStudio.java), copied by tools/copy-prompts.js — do not edit here`;
   fs.writeFileSync(path.join(__dirname, '..', 'src', 'main', 'studioprompts.json'), JSON.stringify(out, null, 1) + '\n');
   console.log('copied', Object.entries(out).filter(([k]) => k !== 'source').map(([k, v]) => `${k}: ${Object.keys(v).length}`).join(', '), 'from', commit);
 }

@@ -2,7 +2,8 @@
 // One tap opens it big in its own window (the phone's own studio page, no network). 🗑️ removes only the laptop's copy
 // (asked first); the phone keeps its own. Sending is done on the phone: 🗂️ స్టూడియో షెల్ఫ్ → 💻.
 // 3.3A: made here too, ₹0 — ⚡ a new circuit, 🔌 a PCB from the ready boards, 🏆 the hand-made 3D showpieces; circuits and
-// PCBs made or changed here go to the phone (📱, or by themselves when their window closes).
+// PCBs made or changed here go to the phone (📱, or by themselves when their window closes). 🎨 3.3C: 🛠️ 3D models and 🎮
+// games made by his laptop studio AI (the cost first, his tap) — those, and phone ones the AI changed here, go back too.
 (function () {
   'use strict';
   const KINDS = [['', 'అన్నీ'], ['3d', '🛠️ 3D'], ['game', '🎮 ఆటలు'], ['lab', '⚡ సర్క్యూట్లు'], ['pcb', '🔌 PCB']];
@@ -28,8 +29,11 @@
     const head = el('div', { class: 'sec' });
     head.append(el('h3', { text: items.length ? `షెల్ఫ్‌లో ఉన్నవి: ${items.length}` : 'ఇంకా ఏమీ లేవు' }));
     head.append(el('p', { class: 'note', text: 'ఫోన్‌లో 🗂️ స్టూడియో షెల్ఫ్ → ఏదైనా పక్కన 💻 నొక్కితే అది ఇక్కడ పెద్దగా తెరుచుకుంటుంది. ' +
-      'ఇక్కడ చూడటం, ఆడటం, సిమ్యులేషన్, కొత్తవి చేయటం అన్నీ ₹0, నెట్ లేకుండా. ఇక్కడ చేసిన / మార్చిన సర్క్యూట్లు, PCB లు ఫోన్‌కి కూడా వెళ్తాయి.' }));
+      'ఇక్కడ చూడటం, ఆడటం, సిమ్యులేషన్, రెడీ బోర్డ్‌లు అన్నీ ₹0, నెట్ లేకుండా. 🤖 AI తయారీ ఈ ల్యాప్‌టాప్ keys తో — ఖర్చు ముందే చూపించి, మీరు నొక్కాకే. ' +
+      'ఇక్కడ చేసిన / మార్చినవి ఫోన్‌కి కూడా వెళ్తాయి.' }));
     head.append(el('div', { class: 'row' },
+      el('button', { class: 'btn', text: '➕ 🛠️ కొత్త 3D (AI)', onclick: () => make('3d') }),
+      el('button', { class: 'btn', text: '➕ 🎮 కొత్త ఆట (AI)', onclick: () => make('game') }),
       el('button', { class: 'btn', text: '➕ ⚡ కొత్త సర్క్యూట్', onclick: () => make('lab') }),
       el('button', { class: 'btn', text: '➕ 🔌 కొత్త PCB (రెడీ బోర్డ్‌లు)', onclick: () => make('pcb') }),
       el('button', { class: 'btn' + (spOpen ? '' : ' dim'), text: '🏆 3D షోపీస్‌లు', onclick: async () => { spOpen = !spOpen; if (spOpen && !sps) sps = await window.jarvis.studio.showpieces(); draw(); } })));
@@ -73,7 +77,7 @@
       const ph = phoneLine(x);
       if (ph) text.append(el('div', { class: 'nmeta ' + ph[1], text: ph[0] }));
       const open = el('button', { class: 'btn', text: '⛶ తెరువు', onclick: () => openIt(x) });
-      const send = (x.kind === 'lab' || x.kind === 'pcb') && (x.dirty || x.state === 'failed' || (x.origin === 'laptop' && !x.state))
+      const send = (x.dirty || x.state === 'failed' || (x.origin === 'laptop' && !x.state))
         ? el('button', { class: 'btn', text: '📱 పంపు', title: 'ఫోన్‌లో సేవ్', onclick: async () => { const r = await window.jarvis.studio.toPhone(x.id); alertLine(r && r.te ? r.te : '', r && r.ok); } }) : null;
       const del = el('button', { class: 'icon', title: 'ల్యాప్‌టాప్ కాపీ తీసేయి', text: '🗑️', onclick: () => { asking = x.id; drawList(list); } });
       const row = el('div', { class: 'nitem sitem' }, pic, text, send, open, del);
@@ -88,9 +92,8 @@
     }
   }
 
-  /** 3.3A: where a circuit / PCB stands with the phone. */
+  /** 3.3A: where a circuit / PCB (3.3C: a 3D model / game) stands with the phone. */
   function phoneLine(x) {
-    if (x.kind !== 'lab' && x.kind !== 'pcb') return null;
     if (x.dirty) return ['⏳ ఇక్కడి మార్పులు ఇంకా ఫోన్‌కి వెళ్ళలేదు', 'warn'];
     if (x.state === 'sending') return ['⏳ ఫోన్‌కి వెళ్తోంది (ఫోన్‌లో Jarvis తెరిస్తే వెంటనే, లేకపోతే అరగంటలో)', 'warn'];
     if (x.state === 'failed') return ['⚠️ ' + (x.stateTe || 'ఫోన్ సేవ్ చేయలేకపోయింది'), 'warn'];

@@ -6,7 +6,9 @@
 // only inside the stage's sandboxed frame (the phone's harness), exactly as on the phone; only our viewer page gets the small
 // bridge (preload/viewer.js). Saved pictures and factory files go to Jarvis PC's own "files" folder on D:.
 // 🎨 3.3C: a PCB / circuit window may ask Jarvis PC for its studio AI (studiojobs.js): the page never sees a key, never
-// reaches the network itself — Jarvis PC makes the one request to his chosen company and hands the answer back.
+// reaches the network itself — Jarvis PC makes the one request to his chosen company and hands the answer back. A 3D / game
+// window too (studiobuild.js): Jarvis PC sends each part the AI writes to the window's sealed stage through its page, and the
+// stage's own answer comes back the same way; a stage that never answers (an endless loop) is stopped and started again.
 const path = require('node:path');
 const { studioFile, typeOf } = require('./studio');
 
@@ -40,7 +42,7 @@ function frameOk(url) {
 
 class Viewers {
   /** d: { electron: { BrowserWindow, session, ipcMain, shell, screen, dialog }, studio, log, studiosDir, preload, icon, saveDir, fsp, packaged,
-   *      paired(), ai (StudioJobs), setStudioModel(which, id) } */
+   *      paired(), ai (StudioJobs), builds (Builds: 3D / game AI), setStudioModel(which, id), kill(pid) } */
   constructor(d) { this.d = d; this.wins = new Map(); this.saved = new Set(); this.ses = null; }
 
   setup() {
@@ -78,6 +80,44 @@ class Viewers {
 
   /** 3.3A: 🔌 a new PCB — the PCB studio's own start page (ready boards, ₹0); a design he opens or makes becomes a laptop record. */
   openNewPcb() { return this.make(null, 'pcb'); }
+
+  /** 🎨 3.3C: an empty 🛠️ 3D / 🎮 game window with its AI box; what the AI makes there becomes a laptop record. */
+  openNew(kind) { return kind === '3d' || kind === 'game' ? this.make(null, kind) : kind === 'pcb' ? this.openNewPcb() : false; }
+
+  /** (studiobuild.js) the window now shows this laptop record. */
+  bind(wcId, id) {
+    const v = this.wins.get(wcId);
+    if (!v || v.win.isDestroyed()) return;
+    v.id = id;
+    this.notify(this.d.studio.list());
+  }
+
+  /**
+   * (studiobuild.js) A 3D / game stage that does not answer (an endless loop in the AI's code): its frame's own process is
+   * stopped (never the viewer page's, never Jarvis PC's), and the page starts a fresh stage and asks what to put on it. If the
+   * stage shares the page's process, the whole window starts again (the page asks the same on its way back).
+   */
+  async restartStage(wcId) {
+    const v = this.wins.get(wcId);
+    if (!v || v.win.isDestroyed()) return false;
+    const wc = v.win.webContents;
+    let killed = 0, shared = false;
+    try {
+      const main = wc.mainFrame, mainPid = main.osProcessId;
+      for (const f of main.framesInSubtree) {
+        if (f === main || !/^jstudio:\/\/(workshop|games)\//.test(String(f.url || ''))) continue;
+        const pid = f.osProcessId;
+        if (!pid || pid === process.pid) continue;
+        if (pid === mainPid) { shared = true; continue; }
+        try { (this.d.kill || process.kill)(pid); killed++; } catch (e) { this.d.log.warn('studio: could not stop a stage (' + e.message + ')'); }
+      }
+    } catch (e) { this.d.log.warn('studio: stage frames ' + e.message); }
+    if (killed) { await new Promise((r) => setTimeout(r, 400)); if (!wc.isDestroyed()) wc.send('viewer:ai', { t: 'restage' }); return true; }
+    this.d.log.warn(`studio: no stage process of its own${shared ? ' (it shares the page\'s)' : ''}: the window starts again`);
+    try { wc.forcefullyCrashRenderer(); } catch { /* */ }
+    setTimeout(() => { if (!wc.isDestroyed()) wc.reload(); }, 1500);   // (its frames' processes go first: the page comes back with fresh ones)
+    return true;
+  }
 
   /** The state of each open thing (sent to the phone? waiting?) to its window. */
   notify(list) {
@@ -131,11 +171,11 @@ class Viewers {
       }
       const v = this.wins.get(wcId);
       const r = v && v.id && this.d.studio.rec(v.id);
-      if (r && r.dirty && (r.kind === 'lab' || r.kind === 'pcb') && this.d.paired()) {
+      if (r && r.dirty && ['lab', 'pcb', '3d', 'game'].includes(r.kind) && this.d.paired()) {
         this.d.studio.toPhone(v.id).then((x) => this.d.log.info(`studio: ${v.id} to the phone on close (${x.ok ? 'sent' : x.te})`)).catch(() => {});
       }
     });
-    win.on('closed', () => this.wins.delete(wcId));
+    win.on('closed', () => { this.wins.delete(wcId); if (this.d.builds) this.d.builds.forget(wcId); });
     win.once('ready-to-show', () => { win.show(); win.focus(); });
     await win.loadURL('jstudio://host/viewer.html');
     this.d.log.info(`studio: opened ${id || 'a new ' + freshKind} on the laptop`);
@@ -156,6 +196,7 @@ class Viewers {
     });
     on('viewer:item', async (v) => {
       if (!v.id && v.fresh === 'pcb') return { id: '', kind: 'pcb', title: 'కొత్త PCB', fresh: true, item: null };
+      if (!v.id && (v.fresh === '3d' || v.fresh === 'game')) return { id: '', kind: v.fresh, title: v.fresh === '3d' ? 'కొత్త 3D బొమ్మ' : 'కొత్త ఆట', fresh: true, origin: 'laptop', item: null };
       const r = await this.d.studio.get(v.id);
       return r ? { ...r, ...(this.d.studio.rec(v.id) || {}), item: r.item } : null;
     });
@@ -177,12 +218,14 @@ class Viewers {
       if (r && r.item) { v.id = 'pcb-' + key; this.notify(this.d.studio.list()); }
       return r && r.item ? r.item.design : null;
     });
-    // 🎨 3.3C: the studio AI for this window (🔌 PCB / ⚡ circuit lab); events come back as 'viewer:ai'
-    const studioOf = (v) => { const k = kindOf(v); return k === 'pcb' || k === 'lab' ? k : null; };
+    // 🎨 3.3C: the studio AI for this window (🔌 PCB / ⚡ circuit lab / 🛠️ 3D / 🎮 games); events come back as 'viewer:ai'
+    const STUDIO = { pcb: 'pcb', lab: 'lab', '3d': 'workshop', game: 'game' };
+    const showpiece = (v) => String(v.id || '').startsWith('sp-');
+    const studioOf = (v) => (showpiece(v) ? null : STUDIO[kindOf(v)] || null);
     const evTo = (v) => (m) => { if (!v.win.isDestroyed()) v.win.webContents.send('viewer:ai', m); };
     on('viewer:aiquote', (v, kind, words, chars) => {
       const w = studioOf(v);
-      if (!w) return { kind, ok: false, why: 'ఇక్కడ AI లేదు.' };
+      if (w !== 'pcb') return { kind, ok: false, why: 'ఇక్కడ AI లేదు.' };
       return this.d.ai.quote(w, String(kind || 'new'), String(words || '').slice(0, 3000), Math.max(0, Number(chars) | 0));
     });
     on('viewer:aiask', (v, kind, words, design) => {
@@ -207,8 +250,38 @@ class Viewers {
       const w = studioOf(v), m = String(id || '').trim();
       if (!w || !MODEL_ID.test(m)) return { ok: false };
       this.d.setStudioModel(w, m);
-      return { ok: true, te: `✓ ${w === 'pcb' ? '🔌 PCB స్టూడియో' : '⚡ సర్క్యూట్ ల్యాబ్'} AI: ${m} (వర్క్‌షాప్ AI మారలేదు)` };
+      if (w === 'workshop') return { ok: true, te: `✓ 🛠️ వర్క్‌షాప్ AI: ${m} (మిగతా స్టూడియోలకు సొంత AI లేకపోతే అవీ ఇదే వాడతాయి)` };
+      return { ok: true, te: `✓ ${{ pcb: '🔌 PCB స్టూడియో', lab: '⚡ సర్క్యూట్ ల్యాబ్', game: '🎮 గేమ్ స్టూడియో' }[w]} AI: ${m} (వర్క్‌షాప్ AI మారలేదు)` };
     });
+    // 🎨 3.3C (C2 + C3): 🛠️ 3D / 🎮 game AI — the cost first, his tap; the stage's answers come back through the page
+    const build = (v) => { const k = kindOf(v); return (k === '3d' || k === 'game') && !showpiece(v) ? k : null; };
+    const recOf = (v) => (v.id && this.d.studio.rec(v.id) ? v.id : '');
+    on('viewer:bquote', (v, words, mode) => {
+      const k = build(v);
+      if (!k) return { ok: false, why: showpiece(v) ? '🏆 షోపీస్‌లు చూడటానికి మాత్రమే.' : 'ఇక్కడ AI లేదు.' };
+      return this.d.builds.quote(v.win.webContents.id, k, recOf(v), String(words || '').slice(0, 1500), String(mode || ''));
+    });
+    on('viewer:bask', (v, words, picked, mode) => {
+      const k = build(v);
+      if (!k) return { fail: '🏆 షోపీస్‌లు చూడటానికి మాత్రమే.' };
+      const p = picked && typeof picked === 'object' && typeof picked.id === 'string' ? { id: picked.id.slice(0, 48), name: String(picked.name || '').slice(0, 60) } : null;
+      const w = String(words || '').slice(0, 3000);
+      return k === 'game' ? this.d.builds.askGame(v.win.webContents.id, recOf(v), w, evTo(v))
+        : this.d.builds.ask3d(v.win.webContents.id, recOf(v), w, p, String(mode || ''), evTo(v));
+    });
+    on('viewer:bfix', (v, hint) => {
+      if (build(v) !== 'game') return { fail: '' };
+      const h = hint && typeof hint === 'object' && typeof hint.id === 'string' ? { id: hint.id.slice(0, 48), msg: String(hint.msg || '').slice(0, 400) } : null;
+      return this.d.builds.fix(v.win.webContents.id, recOf(v), h, evTo(v));
+    });
+    on('viewer:bundo', (v) => (build(v) === '3d' ? this.d.builds.undo3d(v.win.webContents.id, evTo(v)) : { ok: false, te: '' }));
+    on('viewer:stagesaid', (v, m) => {
+      const k = build(v);
+      if (k && m && typeof m === 'object') this.d.builds.fromStage(v.win.webContents.id, m, k, recOf(v)).catch(() => {});
+      return true;
+    });
+    on('viewer:stageready', (v) => (build(v) ? this.d.builds.stageReady(v.win.webContents.id) : null));
+    on('viewer:thumb', (v, b64) => (build(v) && v.id && typeof b64 === 'string' ? this.d.studio.setThumb(v.id, b64) : false));
     on('viewer:screen', (v) => {
       const k = (screen.getDisplayMatching(v.win.getBounds()) || {}).scaleFactor || 1;
       return { xdpi: 96 * k, ydpi: 96 * k, density: k, k: 1 };

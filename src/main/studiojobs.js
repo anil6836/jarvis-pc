@@ -16,7 +16,8 @@ class StudioJobs {
 
   busy(win) { return this.jobs.has(win); }
 
-  stop(win) { const j = this.jobs.get(win); if (!j) return false; j.stopped = true; j.ctl.abort(); return true; }
+  /** ⏹ (a 3D / game job also stops waiting for its stage: studiobuild.js) */
+  stop(win) { const j = this.jobs.get(win); if (!j) return false; j.stopped = true; j.ctl.abort(); if (j.onStop) j.onStop(); return true; }
 
   /** The cost of one job on his studio AI, for the page's line beside its button: {kind, ok, model, money, why, month}. */
   async quote(which, kind, words, chars) {
@@ -43,8 +44,11 @@ class StudioJobs {
       try {
         for (const id of await this.d.listModels(prov)) {
           if (S.provider(id) !== prov) continue;   // (a name that would go to another company: not offered)
-          const r = which === 'pcb' ? S.PCB.quote(id, kind, words, Math.max(0, chars | 0)) : which === 'workshop' ? S.WORK.buildRupees(id)
-            : String(words || '').trim() ? S.LAB.boardRupeesFor(id, words, Math.max(0, chars | 0)) : S.LAB.aboutRupees(id, Math.max(0, chars | 0));
+          const w = String(words || '').trim();
+          const r = which === 'pcb' ? S.PCB.quote(id, kind, words, Math.max(0, chars | 0))
+            : which === 'workshop' ? (kind === 'edit' ? S.WORK.changeRupees(id, Math.max(0, chars | 0), w) : w ? S.WORK.buildRupeesFor(id, w) : S.WORK.buildRupees(id))
+            : which === 'game' ? (kind === 'fix' ? S.GAME.fixRupees(id) : w ? S.GAME.aboutRupeesFor(id, w) : S.GAME.aboutRupees(id))
+            : w ? S.LAB.boardRupeesFor(id, words, Math.max(0, chars | 0)) : S.LAB.aboutRupees(id, Math.max(0, chars | 0));
           out.push({ id, label: S.label(id), money: S.fine(r), most: r[1] });
         }
       } catch (e) { notes.push(`${S.company(prov)}: లిస్ట్ రాలేదు (${String(e && e.message || e).slice(0, 60)})`); }

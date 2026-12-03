@@ -2,7 +2,8 @@
 // 🗂️ 3.2: the viewer window's small bridge (our viewer page only; the studio page and its sealed stage never get it —
 // they are frames, and preloads run in the main frame alone). It can read the one thing this window shows, save a picture
 // or a factory file into Jarvis PC's own files folder, keep his changes (3.3A) and send them to his phone, and go full
-// screen. 🎨 3.3C: ask Jarvis PC for this studio's AI (the cost first, his tap) — the keys never come here. Nothing else.
+// screen. 🎨 3.3C: ask Jarvis PC for this studio's AI (the cost first, his tap) — the keys never come here; for a 3D model /
+// a game, pass the stage's "ok / err / tested" back to Jarvis PC. Nothing else.
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('jv', {
@@ -27,4 +28,12 @@ contextBridge.exposeInMainWorld('jv', {
   aiModels: (kind, words, chars) => ipcRenderer.invoke('viewer:aimodels', String(kind || ''), String(words || ''), Number(chars) || 0),
   setModel: (id) => ipcRenderer.invoke('viewer:setmodel', String(id || '')),
   onAi: (cb) => { ipcRenderer.on('viewer:ai', (_e, m) => cb(m && typeof m === 'object' ? m : {})); },
+  // 🎨 3.3C (C2 + C3): 🛠️ 3D / 🎮 game AI — the stage's own answers go back to Jarvis PC (it never runs the AI's code itself)
+  bQuote: (words, mode) => ipcRenderer.invoke('viewer:bquote', String(words || ''), String(mode || '')),
+  bAsk: (words, picked, mode) => ipcRenderer.invoke('viewer:bask', String(words || ''), picked && typeof picked === 'object' ? { id: String(picked.id || ''), name: String(picked.name || '') } : null, String(mode || '')),
+  bFix: (hint) => ipcRenderer.invoke('viewer:bfix', hint && typeof hint === 'object' ? { id: String(hint.id || ''), msg: String(hint.msg || '') } : null),
+  bUndo: () => ipcRenderer.invoke('viewer:bundo'),
+  stageSaid: (m) => ipcRenderer.invoke('viewer:stagesaid', m && typeof m === 'object' ? { t: String(m.t || ''), id: String(m.id || ''), msg: String(m.msg || ''), state: String(m.state || '') } : null),
+  stageReady: () => ipcRenderer.invoke('viewer:stageready'),
+  thumb: (b64) => ipcRenderer.invoke('viewer:thumb', String(b64 || '')),
 });
